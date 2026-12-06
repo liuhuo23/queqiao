@@ -47,6 +47,7 @@ func Uninstall(out io.Writer) error {
 	switch runtime.GOOS {
 	case "darwin":
 		plist := launchdPlistPath()
+		_ = exec.Command("launchctl", "bootout", "gui/"+uid()+"/"+launchdLabel).Run()
 		_ = exec.Command("launchctl", "bootout", "gui/"+uid(), plist).Run()
 		if err := os.Remove(plist); err != nil && !os.IsNotExist(err) {
 			return err
@@ -85,11 +86,20 @@ func installLaunchd(opts InstallOptions) error {
 	if err := os.WriteFile(plist, []byte(content), 0o644); err != nil {
 		return err
 	}
+	// 先停掉旧实例，再清掉 launchd 的“禁用”覆盖记录，最后 bootstrap。
+	// 顺序很重要：label 处于 disabled 状态时，bootstrap 只会返回
+	// `Bootstrap failed: 5: Input/output error`，完全看不出真实原因。
+	_ = exec.Command("launchctl", "bootout", "gui/"+uid()+"/"+launchdLabel).Run()
 	_ = exec.Command("launchctl", "bootout", "gui/"+uid(), plist).Run()
-	if out, err := exec.Command("launchctl", "bootstrap", "gui/"+uid(), plist).CombinedOutput(); err != nil {
-		return fmt.Errorf("launchctl bootstrap 失败: %v (%s)", err, strings.TrimSpace(string(out)))
-	}
 	_ = exec.Command("launchctl", "enable", "gui/"+uid()+"/"+launchdLabel).Run()
+	if out, err := exec.Command("launchctl", "bootstrap", "gui/"+uid(), plist).CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(msg, "Input/output error") {
+			msg += "（提示：该 label 可能仍被 launchd 禁用，执行 launchctl print-disabled gui/" + uid() +
+				" 检查，或用 launchctl bootout gui/" + uid() + "/" + launchdLabel + " 清理后再试）"
+		}
+		return fmt.Errorf("launchctl bootstrap 失败: %v (%s)", err, msg)
+	}
 	_ = exec.Command("launchctl", "kickstart", "-k", "gui/"+uid()+"/"+launchdLabel).Run()
 	fmt.Fprintln(opts.Out, "已安装并启动 launchd 服务:", plist)
 	fmt.Fprintln(opts.Out, "日志:", filepath.Join(logDir, "queqiao.log"))
