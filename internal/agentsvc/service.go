@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/liuhuo23/queqiao/internal/agentstate"
 )
 
 // InstallOptions 是安装服务参数。
@@ -188,7 +190,7 @@ func launchdPlistPath() string {
 }
 
 func homeDir() string {
-	h, err := os.UserHomeDir()
+	h, err := agentstate.UserHome()
 	if err != nil {
 		return "/tmp"
 	}

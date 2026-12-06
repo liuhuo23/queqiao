@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"time"
 
@@ -36,11 +37,24 @@ type Identity struct {
 
 // DefaultDir 返回默认状态目录：所有平台统一为用户主目录下的 .queqiao。
 func DefaultDir() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := UserHome()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(home, ".queqiao"), nil
+}
+
+// UserHome 解析用户主目录。os.UserHomeDir 在 Linux 上只读 $HOME，
+// 而 systemd 服务默认不设置 $HOME（“$HOME is not defined”），
+// 因此回退到 /etc/passwd 中登记的主目录。
+func UserHome() (string, error) {
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return h, nil
+	}
+	if u, err := user.Current(); err == nil && u.HomeDir != "" {
+		return u.HomeDir, nil
+	}
+	return "", fmt.Errorf("无法确定用户主目录：$HOME 未设置且 user.Current 失败")
 }
 
 // Load 读取状态（不存在时返回空状态）。
