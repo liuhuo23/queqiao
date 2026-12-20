@@ -7,7 +7,7 @@
 - 代码语言：Go（单静态二进制，除 yamux 外零第三方依赖）
 - 服务端：Linux x86_64（systemd），root 权限
 - 客户端：本机（macOS arm64），同时支持 Linux / Windows
-- Go module：queqiao
+- Go module：github.com/liuhuo23/queqiao
 
 ---
 

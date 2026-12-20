@@ -5,7 +5,7 @@
 到管理台「设备」页批准。核对密钥码是否一致；如果设备列表为空，检查：
 - 客户端是否能连到控制端口（`nc -zv YOUR_SERVER_IP 7600`）；
 - 防火墙/安全组是否放行控制端口；
-- 客户端日志 `/.queqiao/queqiao.log`。
+- 客户端日志 `~/.queqiao/queqiao.log`。
 
 ## 提示 fingerprint_mismatch（机器指纹不一致）
 
@@ -13,7 +13,7 @@
 
 ## 提示"证书指纹与首次连接不一致"
 
-服务端重装/更换了 TLS 证书。确认是本人操作后，删除客户端 `/.queqiao/agent.json` 里 `trust_pins` 对应条目（或直接删掉 `agent.json` 中的 trust_pins 字段），重启客户端即可重新固定。
+服务端重装/更换了 TLS 证书。确认是本人操作后，删除客户端 `~/.queqiao/agent.json` 里 `trust_pins` 对应条目（或直接删掉 `agent.json` 中的 trust_pins 字段），重启客户端即可重新固定。
 
 ## 公网端口连不上
 
@@ -59,9 +59,9 @@
 
 ```bash
 # macOS / Linux
-`/.queqiao/bin/queqiao install-service -s YOUR_SERVER_IP:7600
+~/.queqiao/bin/queqiao install-service -s YOUR_SERVER_IP:7600
 # 卸载
-`/.queqiao/bin/queqiao uninstall-service
+~/.queqiao/bin/queqiao uninstall-service
 ```
 
 Windows 用任务计划程序或服务管理器。
@@ -70,8 +70,8 @@ Windows 用任务计划程序或服务管理器。
 
 ```bash
 # 停止并删除服务
-`/.queqiao/bin/queqiao uninstall-service
-rm -rf `/.queqiao
+~/.queqiao/bin/queqiao uninstall-service
+rm -rf ~/.queqiao
 ```
 
 服务端删除 `/etc/queqiao`、`/var/lib/queqiao` 与 `queqiaod.service` 即可。

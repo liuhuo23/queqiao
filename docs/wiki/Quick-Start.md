@@ -79,14 +79,14 @@ ssh root@YOUR_SERVER_IP 'cat /var/lib/queqiao/initial-admin.txt'
 
 ```bash
 # 本机
-mkdir -p `/.queqiao/bin
-install -m 0755 dist/queqiao `/.queqiao/bin/queqiao
-`/.queqiao/bin/queqiao -s YOUR_SERVER_IP:7600
+mkdir -p ~/.queqiao/bin
+install -m 0755 dist/queqiao ~/.queqiao/bin/queqiao
+~/.queqiao/bin/queqiao -s YOUR_SERVER_IP:7600
 ```
 
 首次运行会：
 
-1. 在 `/.queqiao/` 生成 Ed25519 身份密钥与机器指纹；
+1. 在 `~/.queqiao/` 生成 Ed25519 身份密钥与机器指纹；
 2. 连接服务端并进入「待审批」，终端打印密钥码（形如 `QIAO-XXXX-XXXX-XXXX`）。
 
 在网页管理台「设备」页核对密钥码后点击「批准」。
@@ -94,7 +94,7 @@ install -m 0755 dist/queqiao `/.queqiao/bin/queqiao
 批准后客户端会自动连上；安装为开机自启：
 
 ```bash
-`/.queqiao/bin/queqiao install-service -s YOUR_SERVER_IP:7600
+~/.queqiao/bin/queqiao install-service -s YOUR_SERVER_IP:7600
 ```
 
 ## 4. 添加映射并验证

@@ -56,7 +56,7 @@ mkdir -p ~/.queqiao/bin
 install -m 0755 dist/queqiao ~/.queqiao/bin/queqiao
 
 # 首次运行：指定服务端地址（之后会记住）
-~/.queqiao/bin/queqiao -s YOUR_SERVER_IP:39999
+~/.queqiao/bin/queqiao -s YOUR_SERVER_IP:7600
 
 # 输出（示例）：
 #   ================= 设备待审批 =================
@@ -83,26 +83,26 @@ ssh -L 7610:127.0.0.1:7610 root@YOUR_SERVER_IP
 
 ```text
 cmd/
-  queqiaod/                服务端入口（flag/config/systemd）
-  queqiao/           客户端入口（run/status/identity/install-service）
+  queqiaod/             服务端入口（flag/config/systemd）
+  queqiao/              客户端入口（run/status/identity/install-service）
 internal/
-  protocol/            线路协议帧与消息（握手、控制流、数据流）
-  auth/                Ed25519 密钥、密钥码、挑战-应答
-  passwd/              PBKDF2 密码哈希（自包含，不引入 x/crypto）
-  machineid/           机器指纹（平台机器码优先，MAC 兜底）
-  tlsutil/             自签证书生成/加载、指纹
-  config/              服务端配置文件
-  agentstate/          Agent 本地状态与身份密钥
-  store/               设备/规则/管理员/设置存储 + 审计日志
-  server/              控制面握手、会话、公网监听、Web 后端实现
-  web/                 管理台 HTTP API + 内嵌前端（static/）
-  agent/               客户端连接、配置同步、数据转发
-  agentsvc/            安装为 launchd/systemd 服务
+  protocol/             线路协议帧与消息（握手、控制流、数据流）
+  auth/                 Ed25519 密钥、密钥码、挑战-应答
+  passwd/               PBKDF2 密码哈希（自包含，不引入 x/crypto）
+  machineid/            机器指纹（平台机器码优先，MAC 兜底）
+  tlsutil/              自签证书生成/加载、指纹
+  config/               服务端配置文件
+  agentstate/           Agent 本地状态与身份密钥
+  store/                设备/规则/管理员/设置存储 + 审计日志
+  server/               控制面握手、会话、公网监听、Web 后端实现
+  web/                  管理台 HTTP API + 内嵌前端（static/）
+  agent/                客户端连接、配置同步、数据转发
+  agentsvc/             安装为 launchd/systemd 服务
   logx/ version/
 web 前端（内嵌）：internal/web/static/{index.html,app.js,style.css}
-deploy/                systemd unit、配置示例、nginx 反代
-scripts/e2e.sh         端到端冒烟测试（本机全链路，无需 root/外网）
-docs/                  DESIGN / PROTOCOL / API / DEPLOY / AGENT_TASKS
+deploy/                 systemd unit、配置示例、nginx 反代
+scripts/e2e.sh          端到端冒烟测试（本机全链路，无需 root/外网）
+docs/                   DESIGN / PROTOCOL / API / DEPLOY / AGENT_TASKS
 ```
 
 ## 界面预览
