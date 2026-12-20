@@ -38,6 +38,6 @@
 ## 仓库
 
 - GitHub：<https://github.com/liuhuo23/queqiao>
-- License：MIT
+- License：MIT + NO CLAUDE License (MITNC-1.0)
 
 > 本项目由 **DeepSeek Harness（DSH）+ deepseek-flash** 在人工需求与验收下完成，从设计到上线约 2.5 小时。

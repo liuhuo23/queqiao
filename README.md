@@ -2,7 +2,7 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-liuhuo23/queqiao-181717?logo=github&logoColor=white)](https://github.com/liuhuo23/queqiao)
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-yellow.svg)](LICENSE)
 [![Wiki](https://img.shields.io/badge/Docs-Wiki-2563eb)](https://github.com/liuhuo23/queqiao/wiki)
 
 > 装好客户端就忘了它：**所有映射都在服务端网页上配置**。客户端首次运行本地生成密钥，
@@ -164,4 +164,4 @@ make build              # 产出 dist/queqiaod、dist/queqiao
 
 ## License
 
-[MIT](LICENSE) © 2026 liuhuo
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) © 2026 liuhuo
