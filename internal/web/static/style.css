@@ -689,6 +689,34 @@ code,
   min-width: 190px;
 }
 
+.toolbar .search-input {
+  min-width: 220px;
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.bulk-bar[hidden] {
+  display: none;
+}
+
+.bulk-count {
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
 .segmented {
   display: inline-flex;
   gap: 2px;
@@ -775,6 +803,14 @@ code,
 
 .cell-right {
   align-items: flex-end;
+}
+
+.selection-cell {
+  width: 44px;
+}
+
+.selection-cell .checkbox {
+  margin-top: 2px;
 }
 
 .actions {

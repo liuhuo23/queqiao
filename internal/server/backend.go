@@ -258,6 +258,115 @@ func (s *Server) DeleteDevice(id, actor, ip string) error {
 	return nil
 }
 
+// BatchDevices 批量执行设备操作，单项失败不影响其余项；配置只下发/重建一次。
+func (s *Server) BatchDevices(action string, ids []string, actor, ip string) []web.BatchResult {
+	results := make([]web.BatchResult, 0, len(ids))
+	touched := false
+	configChanged := false
+	approved := make([]string, 0, len(ids))
+
+	for _, id := range ids {
+		result := web.BatchResult{ID: id}
+		dev, ok := s.store.GetDevice(id)
+		if !ok {
+			result.Error = "设备不存在"
+			results = append(results, result)
+			continue
+		}
+		var err error
+		switch action {
+		case "approve":
+			if dev.Status != store.StatusPending {
+				err = fmt.Errorf("只有待审批设备可以批准")
+				break
+			}
+			now := time.Now().UTC()
+			_, err = s.store.UpdateDevice(id, func(d *store.Device) error {
+				d.Status = store.StatusActive
+				d.ApprovedAt = &now
+				d.LastError = ""
+				d.FingerprintConflict = false
+				return nil
+			})
+			if err == nil {
+				approved = append(approved, id)
+				configChanged = true
+				touched = true
+				s.audit(actor, "device.approve", id, dev.Name, ip, "info")
+			}
+		case "reject":
+			if dev.Status != store.StatusPending {
+				err = fmt.Errorf("只有待审批设备可以拒绝")
+				break
+			}
+			err = s.store.DeleteDevice(id)
+			if err == nil {
+				touched = true
+				s.audit(actor, "device.reject", id, dev.Name, ip, "warn")
+			}
+		case "block":
+			if dev.Status == store.StatusBlocked {
+				result.OK = true
+				results = append(results, result)
+				continue
+			}
+			if dev.Status != store.StatusActive {
+				err = fmt.Errorf("只有已批准设备可以封禁")
+				break
+			}
+			_, err = s.store.UpdateDevice(id, func(d *store.Device) error {
+				d.Status = store.StatusBlocked
+				return nil
+			})
+			if err == nil {
+				s.sessions.kickDevice(id, "管理员封禁设备")
+				touched = true
+				s.audit(actor, "device.block", id, dev.Name, ip, "warn")
+			}
+		case "unblock":
+			if dev.Status != store.StatusBlocked {
+				err = fmt.Errorf("只有已封禁设备可以解封")
+				break
+			}
+			_, err = s.store.UpdateDevice(id, func(d *store.Device) error {
+				d.Status = store.StatusActive
+				return nil
+			})
+			if err == nil {
+				touched = true
+				s.audit(actor, "device.unblock", id, dev.Name, ip, "warn")
+			}
+		case "delete":
+			s.sessions.kickDevice(id, "设备已被删除")
+			err = s.store.DeleteDevice(id)
+			if err == nil {
+				configChanged = true
+				touched = true
+				s.audit(actor, "device.delete", id, dev.Name, ip, "warn")
+			}
+		default:
+			err = fmt.Errorf("不支持的批量设备操作")
+		}
+		if err != nil {
+			result.Error = err.Error()
+		} else {
+			result.OK = true
+		}
+		results = append(results, result)
+	}
+
+	if configChanged {
+		s.store.BumpConfigRevision()
+	}
+	for _, id := range approved {
+		s.pushConfig(id)
+	}
+	if touched {
+		s.tunnels.reconcileAll()
+	}
+	return results
+}
+
 // ---------------- 规则 ----------------
 
 // Rules 返回规则列表。
@@ -509,6 +618,79 @@ func (s *Server) DeleteRule(id, actor, ip string) error {
 	s.tunnels.reconcileAll()
 	s.audit(actor, "rule.delete", id, fmt.Sprintf("%s %s", rule.Proto, rule.LocalAddr), ip, "info")
 	return nil
+}
+
+// BatchRules 批量执行映射操作，规则落盘一次；单项失败不影响其余项。
+func (s *Server) BatchRules(action string, ids []string, actor, ip string) []web.BatchResult {
+	results := make([]web.BatchResult, 0, len(ids))
+	valid := make([]store.Rule, 0, len(ids))
+	resultIndex := make(map[string]int, len(ids))
+	for _, id := range ids {
+		rule, ok := s.store.GetRule(id)
+		if !ok {
+			results = append(results, web.BatchResult{ID: id, Error: "映射不存在"})
+			continue
+		}
+		resultIndex[id] = len(results)
+		results = append(results, web.BatchResult{ID: id})
+		valid = append(valid, rule)
+	}
+	if len(valid) == 0 {
+		return results
+	}
+
+	validIDs := make([]string, 0, len(valid))
+	for _, rule := range valid {
+		validIDs = append(validIDs, rule.ID)
+	}
+
+	var changed []store.Rule
+	var err error
+	switch action {
+	case "enable", "disable":
+		want := action == "enable"
+		changed, err = s.store.BatchUpdateRules(validIDs, func(r *store.Rule) bool {
+			if r.Enabled == want {
+				return false
+			}
+			r.Enabled = want
+			return true
+		})
+	case "delete":
+		changed, err = s.store.BatchDeleteRules(validIDs)
+	default:
+		err = fmt.Errorf("不支持的批量映射操作")
+	}
+	if err != nil {
+		for _, rule := range valid {
+			results[resultIndex[rule.ID]].Error = err.Error()
+		}
+		return results
+	}
+
+	devices := make(map[string]struct{}, len(changed))
+	for _, rule := range valid {
+		results[resultIndex[rule.ID]].OK = true
+	}
+	for _, rule := range changed {
+		devices[rule.DeviceID] = struct{}{}
+		if action == "delete" {
+			s.audit(actor, "rule.delete", rule.ID,
+				fmt.Sprintf("%s %s", rule.Proto, rule.LocalAddr), ip, "info")
+			continue
+		}
+		s.tunnels.clearRuleHealth(rule.ID)
+		s.audit(actor, "rule.update", rule.ID,
+			fmt.Sprintf("%s %s enabled=%t", rule.Proto, rule.LocalAddr, rule.Enabled), ip, "info")
+	}
+	if len(changed) > 0 {
+		s.store.BumpConfigRevision()
+		for deviceID := range devices {
+			s.pushConfig(deviceID)
+		}
+		s.tunnels.reconcileAll()
+	}
+	return results
 }
 
 // CheckPort 检查公网端口是否可用。

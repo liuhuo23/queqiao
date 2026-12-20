@@ -281,9 +281,41 @@ if curl -s --max-time 2 "http://127.0.0.1:$REMOTE_PORT/hello.txt" > /dev/null 2>
   fail "禁用后端口仍然可访问"
 fi
 
-echo "==> 校验封禁设备"
-curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/devices/$DEV_ID/block" \
-  -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' -d '{"blocked":true}' > /dev/null || fail "封禁失败"
+echo "==> M3: 搜索与批量映射操作"
+curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/rules" \
+  -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' \
+  -d "{\"device_id\":\"$DEV_ID\",\"name\":\"batch-a\",\"proto\":\"tcp\",\"local_addr\":\"$LOCAL_HTTP\",\"remote_port\":39126,\"enabled\":true}" > "$WORK/batch-a.json" || fail "创建 batch-a 失败"
+curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/rules" \
+  -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' \
+  -d "{\"device_id\":\"$DEV_ID\",\"name\":\"batch-b\",\"proto\":\"tcp\",\"local_addr\":\"$LOCAL_HTTP\",\"remote_port\":39127,\"enabled\":true}" > "$WORK/batch-b.json" || fail "创建 batch-b 失败"
+BATCH_A=$(python3 -c 'import sys,json;print(json.load(open(sys.argv[1]))["id"])' "$WORK/batch-a.json")
+BATCH_B=$(python3 -c 'import sys,json;print(json.load(open(sys.argv[1]))["id"])' "$WORK/batch-b.json")
+
+curl -sf -b "$WORK/cookies.txt" "http://$WEB/api/v1/rules?q=batch-a" > "$WORK/search-rules.json" || fail "搜索映射失败"
+python3 -c 'import sys,json;rs=json.load(open(sys.argv[1]))["rules"];assert len(rs)==1 and rs[0]["name"]=="batch-a",rs' "$WORK/search-rules.json" || fail "映射搜索结果不正确"
+curl -sf -b "$WORK/cookies.txt" "http://$WEB/api/v1/devices?q=e2e-host" > "$WORK/search-devices.json" || fail "搜索设备失败"
+python3 -c 'import sys,json;ds=json.load(open(sys.argv[1]))["devices"];assert len(ds)==1 and ds[0]["name"]=="e2e-host",ds' "$WORK/search-devices.json" || fail "设备搜索结果不正确"
+curl -sf -b "$WORK/cookies.txt" "http://$WEB/api/v1/devices?q=no-such-device" > "$WORK/search-none.json" || fail "空搜索失败"
+python3 -c 'import sys,json;assert json.load(open(sys.argv[1]))["devices"]==[]' "$WORK/search-none.json" || fail "空搜索结果应为空"
+
+for action in disable enable; do
+  curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/rules/batch" \
+    -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' \
+    -d "{\"action\":\"$action\",\"ids\":[\"$BATCH_A\",\"$BATCH_B\"]}" > "$WORK/batch-rules-$action.json" || fail "批量 $action 失败"
+  python3 -c 'import sys,json;rs=json.load(open(sys.argv[1]))["results"];assert len(rs)==2 and all(r["ok"] for r in rs),rs' "$WORK/batch-rules-$action.json" || fail "批量 $action 结果不正确"
+done
+curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/rules/batch" \
+  -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' \
+  -d "{\"action\":\"delete\",\"ids\":[\"$BATCH_A\",\"$BATCH_B\"]}" > "$WORK/batch-rules-delete.json" || fail "批量删除映射失败"
+python3 -c 'import sys,json;rs=json.load(open(sys.argv[1]))["results"];assert len(rs)==2 and all(r["ok"] for r in rs),rs' "$WORK/batch-rules-delete.json" || fail "批量删除结果不正确"
+curl -sf -b "$WORK/cookies.txt" "http://$WEB/api/v1/rules?q=batch-" > "$WORK/search-deleted.json" || fail "复核批量删除失败"
+python3 -c 'import sys,json;assert json.load(open(sys.argv[1]))["rules"]==[]' "$WORK/search-deleted.json" || fail "批量删除后仍有残留映射"
+
+echo "==> 校验批量封禁设备"
+curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/devices/batch" \
+  -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' \
+  -d "{\"action\":\"block\",\"ids\":[\"$DEV_ID\"]}" > "$WORK/batch-block.json" || fail "批量封禁失败"
+python3 -c 'import sys,json;rs=json.load(open(sys.argv[1]))["results"];assert len(rs)==1 and rs[0]["ok"],rs' "$WORK/batch-block.json" || fail "批量封禁结果不正确"
 sleep 0.5
 for _ in $(seq 1 50); do
   ONLINE=$(curl -s -b "$WORK/cookies.txt" "http://$WEB/api/v1/devices" | python3 -c 'import sys,json;d=json.load(sys.stdin)["devices"][0];print("yes" if d["online"] else "no")')
@@ -295,6 +327,14 @@ done
 echo "==> 校验审计日志"
 AUDIT=$(curl -sf -b "$WORK/cookies.txt" "http://$WEB/api/v1/logs?kind=audit&limit=20")
 echo "$AUDIT" | grep -q "device.approve" || fail "审计日志缺少 device.approve"
+
+echo "==> M3: 批量设备解封"
+curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/devices/batch" \
+  -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' \
+  -d "{\"action\":\"unblock\",\"ids\":[\"$DEV_ID\"]}" > "$WORK/batch-devices.json" || fail "批量解封失败"
+python3 -c 'import sys,json;rs=json.load(open(sys.argv[1]))["results"];assert len(rs)==1 and rs[0]["ok"],rs' "$WORK/batch-devices.json" || fail "批量解封结果不正确"
+curl -sf -b "$WORK/cookies.txt" "http://$WEB/api/v1/devices?q=e2e-host" > "$WORK/device-unblocked.json" || fail "复核解封失败"
+python3 -c 'import sys,json;ds=json.load(open(sys.argv[1]))["devices"];assert ds and ds[0]["status"]=="active",ds' "$WORK/device-unblocked.json" || fail "设备未恢复 active"
 
 echo
 echo "PASS: 端到端冒烟测试全部通过"

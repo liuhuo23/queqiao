@@ -96,6 +96,51 @@ func TestRulesUniqueness(t *testing.T) {
 	}
 }
 
+func TestBatchRuleUpdateAndDelete(t *testing.T) {
+	s := newStore(t)
+	dev, _ := s.AddDevice(&Device{PublicKey: "pk", Status: StatusActive})
+	mk := func(name string) *Rule {
+		t.Helper()
+		r, err := s.AddRule(&Rule{DeviceID: dev.ID, Name: name, Proto: ProtoTCP, LocalAddr: "127.0.0.1:8080", RemotePort: 39100 + len(s.ListRules("")), Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r1, r2, r3 := mk("a"), mk("b"), mk("c")
+
+	updated, err := s.BatchUpdateRules([]string{r1.ID, r2.ID, "missing"}, func(r *Rule) bool {
+		if r.ID == r2.ID {
+			return false
+		}
+		r.Enabled = false
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated) != 1 || updated[0].ID != r1.ID || updated[0].Enabled {
+		t.Fatalf("批量更新结果不符: %+v", updated)
+	}
+	if got, _ := s.GetRule(r2.ID); !got.Enabled {
+		t.Fatal("返回 false 的规则不应被修改")
+	}
+
+	deleted, err := s.BatchDeleteRules([]string{r1.ID, r3.ID, "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deleted) != 2 {
+		t.Fatalf("应删除 2 条规则，实际 %d", len(deleted))
+	}
+	if _, ok := s.GetRule(r1.ID); ok {
+		t.Fatal("r1 应已删除")
+	}
+	if _, ok := s.GetRule(r2.ID); !ok {
+		t.Fatal("r2 应保留")
+	}
+}
+
 func TestDeleteDeviceCascadesRules(t *testing.T) {
 	s := newStore(t)
 	dev, _ := s.AddDevice(&Device{PublicKey: "pk", Status: StatusActive})

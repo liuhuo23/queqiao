@@ -158,7 +158,7 @@ make build              # 产出 dist/queqiaod、dist/queqiao
 
 - **M1（已完成）**：TLS 握手 + 密钥认证 + 机器指纹审批、TCP 映射、Web 管理台（登录/设备/映射/日志/设置）、端到端测试、systemd/launchd 安装。
 - **M2（已完成）**：HTTP 域名映射增强（HTTPS SNI 透传、路径前缀路由、X-Forwarded-For/X-Real-IP）、SSE 实时状态、Agent 本地服务健康检查、Prometheus 按设备/规则指标。
-- **M3**：多管理员/RBAC、审计查询、Let's Encrypt、端口段策略。
+- **M3（进行中）**：管理台搜索与批量操作已完成；日志分页、审计查询、多管理员/RBAC、Let's Encrypt、端口段策略待做。
 - **M4**：SQLite 存储、UDP、集群。
 
 任务拆分与文件归属见 [docs/AGENT_TASKS.md](docs/AGENT_TASKS.md)。

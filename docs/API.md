@@ -93,10 +93,25 @@ Device 对象（列表项在基础字段上追加运行时字段）：
 }
 ```
 
-### GET /api/v1/devices?status=all|pending|active|blocked
+### GET /api/v1/devices?status=all|pending|active|blocked&q=keyword
 ```json
 {"devices": [Device...]}
 ```
+`q` 可选，按名称、主机名、ID、密钥码、来源 IP、系统、备注、状态做大小写不敏感包含匹配。
+
+### POST /api/v1/devices/batch
+```json
+请求 {"action":"approve|reject|block|unblock|delete","ids":["dev_...","dev_..."]}
+响应 {
+  "results": [
+    {"id":"dev_...","ok":true},
+    {"id":"dev_...","ok":false,"error":"只有待审批设备可以批准"}
+  ]
+}
+```
+- 单次最多 500 个 ID；自动去空、去重。
+- 单项失败不影响其余项；配置下发与监听重建在整个批次结束后统一执行一次。
+- `approve` 仅对 pending 生效；`reject` 仅对 pending 生效；`block` 仅对 active 生效（已封禁视为成功）；`unblock` 仅对 blocked 生效；`delete` 删除设备及其规则。
 
 ### POST /api/v1/devices/{id}/approve
 ```json
@@ -155,10 +170,25 @@ Rule 对象：
 }
 ```
 
-### GET /api/v1/rules?device_id=
+### GET /api/v1/rules?device_id=&q=keyword
 ```json
 {"rules": [Rule...]}
 ```
+`q` 可选，按名称、协议、本地地址、公网端口、域名、路径、公网地址、设备名做大小写不敏感包含匹配。
+
+### POST /api/v1/rules/batch
+```json
+请求 {"action":"enable|disable|delete","ids":["rule_...","rule_..."]}
+响应 {
+  "results": [
+    {"id":"rule_...","ok":true},
+    {"id":"rule_...","ok":false,"error":"映射不存在"}
+  ]
+}
+```
+- 单次最多 500 个 ID；自动去空、去重。
+- 批量启用/停用只改写状态变化的规则；批量删除只删除存在的规则。
+- 规则落盘一次，配置版本只递增一次；批次结束后按设备补推 config 并重建监听。
 
 ### POST /api/v1/rules
 ```json

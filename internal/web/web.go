@@ -137,6 +137,19 @@ type RuleInput struct {
 	Enabled    *bool  `json:"enabled"`
 }
 
+// BatchResult 是批量操作的单项结果。
+type BatchResult struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// BatchRequest 是批量操作请求体。
+type BatchRequest struct {
+	Action string   `json:"action"`
+	IDs    []string `json:"ids"`
+}
+
 // RulePatch 是修改规则请求体（nil 表示不改）。
 type RulePatch struct {
 	Name       *string `json:"name"`
@@ -169,11 +182,13 @@ type Backend interface {
 	UpdateDevice(id string, name, note *string, actor, ip string) (*DeviceView, error)
 	RebindDevice(id, actor, ip string) (*DeviceView, error)
 	DeleteDevice(id, actor, ip string) error
+	BatchDevices(action string, ids []string, actor, ip string) []BatchResult
 
 	Rules(deviceID string) []RuleView
 	CreateRule(in RuleInput, actor, ip string) (*RuleView, error)
 	UpdateRule(id string, in RulePatch, actor, ip string) (*RuleView, error)
 	DeleteRule(id, actor, ip string) error
+	BatchRules(action string, ids []string, actor, ip string) []BatchResult
 	CheckPort(port int) (bool, string)
 
 	GetSettings() store.Settings
@@ -231,9 +246,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/devices/{id}/rebind", s.auth(s.handleRebindDevice))
 	mux.HandleFunc("PATCH /api/v1/devices/{id}", s.auth(s.handleUpdateDevice))
 	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.auth(s.handleDeleteDevice))
+	mux.HandleFunc("POST /api/v1/devices/batch", s.auth(s.handleBatchDevices))
 
 	mux.HandleFunc("GET /api/v1/rules", s.auth(s.handleRules))
 	mux.HandleFunc("POST /api/v1/rules", s.auth(s.handleCreateRule))
+	mux.HandleFunc("POST /api/v1/rules/batch", s.auth(s.handleBatchRules))
 	mux.HandleFunc("PATCH /api/v1/rules/{id}", s.auth(s.handleUpdateRule))
 	mux.HandleFunc("DELETE /api/v1/rules/{id}", s.auth(s.handleDeleteRule))
 	mux.HandleFunc("GET /api/v1/rules/check-port", s.auth(s.handleCheckPort))

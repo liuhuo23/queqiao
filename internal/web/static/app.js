@@ -229,8 +229,12 @@
     devices: [],
     allDevices: [],
     deviceFilter: 'all',
+    deviceQuery: '',
+    deviceSelected: new Set(),
     rules: [],
     ruleDeviceFilter: '',
+    ruleQuery: '',
+    ruleSelected: new Set(),
     logs: [],
     logKind: 'audit',
     settings: null,
@@ -1135,13 +1139,24 @@
 
   // 表格：列描述 { label, render(row) }，每格数据都通过 createElement/textContent 生成
   function dataTable(columns, rows, rowAttrs) {
-    const headRow = el('tr', null, columns.map((column) => el('th', { text: column.label })));
+    const headRow = el('tr', null, columns.map((column) => {
+      const th = el('th', { class: column.className || null });
+      if (typeof column.headerRender === 'function') {
+        const content = column.headerRender();
+        if (content instanceof Node) th.appendChild(content);
+        else if (content !== null && content !== undefined) th.textContent = String(content);
+      } else if (column.label) {
+        th.textContent = column.label;
+      }
+      return th;
+    }));
     const bodyRows = rows.map((row, index) => {
       const tr = el('tr', null, columns.map((column) => {
         const cellContent = column.render(row, index);
         const cell = el('div', { class: 'cell' + (column.align === 'right' ? ' cell-right' : '') }, cellContent);
-        const td = el('td', null, cell);
-        if (column.label) td.dataset.label = column.label;
+        const td = el('td', { class: column.className || null }, cell);
+        const label = column.mobileLabel || column.label;
+        if (label) td.dataset.label = label;
         return td;
       }));
       if (typeof rowAttrs === 'function') rowAttrs(tr, row, index);
@@ -1158,6 +1173,55 @@
       el('span', { class: 'field-label', text: labelText }),
       control,
       hint ? el('span', { class: 'field-hint', text: hint }) : null);
+  }
+
+  // 表格选择列：表头全选当前可见行，行内多选；状态由调用方维护。
+  function selectionColumn(selected, rows, options) {
+    return {
+      label: '',
+      mobileLabel: '选择',
+      className: 'selection-cell',
+      headerRender: () => {
+        const input = el('input', {
+          class: 'checkbox',
+          type: 'checkbox',
+          'aria-label': options.selectAllLabel,
+          'data-role': options.role + '-all'
+        });
+        const picked = rows.filter((row) => selected.has(row.id)).length;
+        input.checked = rows.length > 0 && picked === rows.length;
+        input.indeterminate = picked > 0 && picked < rows.length;
+        input.addEventListener('change', () => {
+          if (input.checked) rows.forEach((row) => selected.add(row.id));
+          else rows.forEach((row) => selected.delete(row.id));
+          options.onChange();
+        });
+        return input;
+      },
+      render: (row) => {
+        const input = el('input', {
+          class: 'checkbox',
+          type: 'checkbox',
+          checked: selected.has(row.id),
+          'aria-label': options.rowLabel(row),
+          'data-role': options.role,
+          'data-id': row.id
+        });
+        input.addEventListener('change', () => {
+          if (input.checked) selected.add(row.id);
+          else selected.delete(row.id);
+          options.onChange();
+        });
+        return input;
+      }
+    };
+  }
+
+  function pruneSelection(selected, rows) {
+    const keep = new Set(rows.map((row) => row.id));
+    for (const id of Array.from(selected)) {
+      if (!keep.has(id)) selected.delete(id);
+    }
   }
 
   function actionButton(label, className, handler) {
@@ -1376,6 +1440,7 @@
   };
 
   function mountDevices(page) {
+    state.deviceSelected.clear();
     const filters = el('div', { class: 'segmented', role: 'group', 'aria-label': '按状态筛选设备' });
     DEVICE_FILTERS.forEach((filter) => {
       const button = el('button', {
@@ -1386,6 +1451,7 @@
       button.addEventListener('click', () => {
         if (state.deviceFilter === filter.value) return;
         state.deviceFilter = filter.value;
+        state.deviceSelected.clear();
         Array.prototype.forEach.call(filters.children, (child) => {
           child.setAttribute('aria-pressed', String(child === button));
         });
@@ -1396,13 +1462,30 @@
       filters.appendChild(button);
     });
 
+    const search = el('input', {
+      class: 'input search-input',
+      type: 'search',
+      placeholder: '搜索设备名称、ID、密钥码或 IP',
+      'aria-label': '搜索设备',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    });
+    search.value = state.deviceQuery;
+    search.addEventListener('input', () => {
+      state.deviceQuery = search.value;
+      state.deviceSelected.clear();
+      renderDevicesTable();
+    });
+
     const host = el('div', { class: 'table-host' }, pageLoading('加载设备…'));
     const countLabel = el('span', { class: 'small muted' });
+    const bulk = el('div', { class: 'bulk-bar', hidden: true, 'aria-live': 'polite' });
     page.replaceChildren(
       pageHead('设备', '审批新接入设备，管理设备名称、封禁状态与机器绑定。'),
-      el('div', { class: 'toolbar' }, filters, el('span', { class: 'toolbar-spacer' }), countLabel),
+      el('div', { class: 'toolbar' }, filters, search, el('span', { class: 'toolbar-spacer' }), countLabel),
+      bulk,
       el('section', { class: 'card' }, el('div', { class: 'card-body card-body-flush' }, host)));
-    state.refs.devices = { filters: filters, host: host, countLabel: countLabel };
+    state.refs.devices = { filters: filters, search: search, host: host, countLabel: countLabel, bulk: bulk };
   }
 
   async function loadDevices(silent) {
@@ -1419,17 +1502,100 @@
     }
   }
 
+  function filteredDevices() {
+    const query = state.deviceQuery.trim().toLowerCase();
+    if (!query) return state.devices;
+    return state.devices.filter((device) => {
+      const fields = [device.id, device.name, device.hostname, device.key_code, device.last_ip,
+        device.os, device.arch, device.note, device.status];
+      return fields.some((field) => String(field || '').toLowerCase().includes(query));
+    });
+  }
+
   function renderDevicesTable() {
     const refs = state.refs.devices;
     if (!refs || state.route !== 'devices') return;
-    refs.countLabel.textContent = state.devices.length ? '共 ' + state.devices.length + ' 台' : '';
+    const rows = filteredDevices();
+    pruneSelection(state.deviceSelected, rows);
     if (!state.devices.length) {
+      state.deviceSelected.clear();
+      refs.countLabel.textContent = '';
+      refs.bulk.hidden = true;
       refs.host.replaceChildren(devicesEmptyState());
       return;
     }
-    withScrollPreserved(() => refs.host.replaceChildren(dataTable(DEVICE_COLUMNS, state.devices, (tr, device) => {
+    refs.countLabel.textContent = rows.length === state.devices.length
+      ? '共 ' + state.devices.length + ' 台'
+      : '匹配 ' + rows.length + ' / 共 ' + state.devices.length + ' 台';
+    renderDeviceBulkBar();
+    if (!rows.length) {
+      refs.host.replaceChildren(emptyState('没有匹配的设备', '试试其他关键词，或清空搜索。'));
+      return;
+    }
+    const columns = [deviceSelectionColumn(rows)].concat(DEVICE_COLUMNS);
+    withScrollPreserved(() => refs.host.replaceChildren(dataTable(columns, rows, (tr, device) => {
       tr.dataset.deviceId = device.id;
     })));
+  }
+
+  function deviceSelectionColumn(rows) {
+    return selectionColumn(state.deviceSelected, rows, {
+      role: 'device-select',
+      selectAllLabel: '选择当前列表全部设备',
+      rowLabel: (device) => '选择设备 ' + displayName(device),
+      onChange: syncDeviceSelectionUI
+    });
+  }
+
+  function syncDeviceSelectionUI() {
+    const refs = state.refs.devices;
+    if (!refs || state.route !== 'devices') return;
+    const rows = filteredDevices();
+    Array.prototype.forEach.call(refs.host.querySelectorAll('[data-role="device-select"]'), (box) => {
+      box.checked = state.deviceSelected.has(box.dataset.id);
+    });
+    const all = refs.host.querySelector('[data-role="device-select-all"]');
+    if (all) {
+      const picked = rows.filter((device) => state.deviceSelected.has(device.id)).length;
+      all.checked = rows.length > 0 && picked === rows.length;
+      all.indeterminate = picked > 0 && picked < rows.length;
+    }
+    renderDeviceBulkBar();
+  }
+
+  function renderDeviceBulkBar() {
+    const refs = state.refs.devices;
+    if (!refs || !refs.bulk) return;
+    const selected = state.devices.filter((device) => state.deviceSelected.has(device.id));
+    if (!selected.length) {
+      refs.bulk.hidden = true;
+      refs.bulk.replaceChildren();
+      return;
+    }
+    const pending = selected.filter((device) => device.status === 'pending');
+    const blocked = selected.filter((device) => device.status === 'blocked');
+    const blockable = selected.filter((device) => device.status === 'active');
+    const actions = [];
+    if (pending.length) {
+      actions.push(actionButton('批准 ' + pending.length, 'btn-primary btn-sm', () => batchDevices('approve')));
+      actions.push(actionButton('拒绝 ' + pending.length, 'btn-ghost-danger btn-sm', () => batchDevices('reject')));
+    }
+    if (blockable.length) {
+      actions.push(actionButton('封禁 ' + blockable.length, 'btn-ghost-danger btn-sm', () => batchDevices('block')));
+    }
+    if (blocked.length) {
+      actions.push(actionButton('解封 ' + blocked.length, 'btn-ghost btn-sm', () => batchDevices('unblock')));
+    }
+    actions.push(actionButton('删除 ' + selected.length, 'btn-ghost-danger btn-sm', () => batchDevices('delete')));
+    actions.push(actionButton('取消选择', 'btn-ghost btn-sm', () => {
+      state.deviceSelected.clear();
+      syncDeviceSelectionUI();
+    }));
+    refs.bulk.hidden = false;
+    refs.bulk.replaceChildren(
+      el('span', { class: 'bulk-count', text: '已选 ' + selected.length + ' 台设备' }),
+      el('span', { class: 'toolbar-spacer' }),
+      el('div', { class: 'actions' }, actions));
   }
 
   function devicesEmptyState() {
@@ -1688,6 +1854,77 @@
     await afterDataChange();
   }
 
+  async function batchDevices(action) {
+    const selected = state.devices.filter((device) => state.deviceSelected.has(device.id));
+    let targets;
+    if (action === 'approve' || action === 'reject') {
+      targets = selected.filter((device) => device.status === 'pending');
+    } else if (action === 'block') {
+      targets = selected.filter((device) => device.status === 'active');
+    } else if (action === 'unblock') {
+      targets = selected.filter((device) => device.status === 'blocked');
+    } else {
+      targets = selected;
+    }
+    if (!targets.length) return;
+
+    if (action === 'reject') {
+      const confirmed = await askConfirm({
+        title: '批量拒绝设备',
+        message: '确定拒绝选中的 ' + targets.length + ' 台待审批设备吗？',
+        details: ['拒绝后会删除这些设备的登记记录。', '设备需要重新登记，并再次等待审批。'],
+        confirmText: '拒绝并删除',
+        danger: true
+      });
+      if (!confirmed) return;
+    } else if (action === 'block') {
+      const confirmed = await askConfirm({
+        title: '批量封禁设备',
+        message: '确定封禁选中的 ' + targets.length + ' 台设备吗？',
+        details: ['已建立的连接会被立即踢下线。', '这些设备的映射规则将停止监听。'],
+        confirmText: '封禁',
+        danger: true
+      });
+      if (!confirmed) return;
+    } else if (action === 'delete') {
+      const confirmed = await askConfirm({
+        title: '批量删除设备',
+        message: '确定删除选中的 ' + targets.length + ' 台设备吗？此操作不可恢复。',
+        details: ['这些设备的全部映射规则也会一并删除。', '在线设备会立即断开，之后需重新登记并审批。'],
+        confirmText: '删除设备',
+        danger: true
+      });
+      if (!confirmed) return;
+    }
+
+    const labels = {
+      approve: '已批准 {n} 台设备',
+      reject: '已拒绝并删除 {n} 台设备',
+      block: '已封禁 {n} 台设备',
+      unblock: '已解封 {n} 台设备',
+      delete: '已删除 {n} 台设备'
+    };
+    await runBatch('/devices/batch', action, targets.map((device) => device.id),
+      state.deviceSelected, labels[action]);
+  }
+
+  async function runBatch(path, action, ids, selectedSet, successText) {
+    const data = await apiRequest(path, { method: 'POST', body: { action: action, ids: ids } });
+    const results = data && Array.isArray(data.results) ? data.results : [];
+    const failed = results.filter((result) => !result.ok);
+    const failedIds = new Set(failed.map((result) => result.id));
+    for (const id of ids) {
+      if (!failedIds.has(id)) selectedSet.delete(id);
+    }
+    if (failed.length) {
+      const first = failed[0].error || '未知错误';
+      toast('成功 ' + (ids.length - failed.length) + ' 项，失败 ' + failed.length + ' 项：' + first, 'warn');
+    } else {
+      toast(successText.replace('{n}', String(ids.length)), 'success');
+    }
+    await afterDataChange();
+  }
+
   // ===================== 11. 映射规则 =====================
   VIEWS.rules = {
     pollMs: POLL_MS.rules,
@@ -1701,17 +1938,34 @@
   };
 
   function mountRules(page) {
+    state.ruleSelected.clear();
     const deviceFilter = el('select', { class: 'input', 'aria-label': '按设备筛选映射' },
       el('option', { value: '', text: '全部设备' }));
+    const search = el('input', {
+      class: 'input search-input',
+      type: 'search',
+      placeholder: '搜索名称、地址、域名或设备',
+      'aria-label': '搜索映射',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    });
+    search.value = state.ruleQuery;
     const listHost = el('div', { class: 'table-host' }, pageLoading('加载映射…'));
     const countLabel = el('span', { class: 'small muted' });
+    const bulk = el('div', { class: 'bulk-bar', hidden: true, 'aria-live': 'polite' });
     const formCtl = buildRuleForm();
 
     deviceFilter.addEventListener('change', () => {
       if (state.ruleDeviceFilter === deviceFilter.value) return;
       state.ruleDeviceFilter = deviceFilter.value;
+      state.ruleSelected.clear();
       listHost.replaceChildren(pageLoading('加载映射…'));
       loadRules(false).catch(() => {});
+    });
+    search.addEventListener('input', () => {
+      state.ruleQuery = search.value;
+      state.ruleSelected.clear();
+      renderRulesTable();
     });
 
     page.replaceChildren(
@@ -1720,14 +1974,18 @@
       el('div', { class: 'toolbar' },
         el('span', { class: 'toolbar-label', text: '按设备筛选' }),
         deviceFilter,
+        search,
         el('span', { class: 'toolbar-spacer' }),
         countLabel),
+      bulk,
       el('section', { class: 'card' }, el('div', { class: 'card-body card-body-flush' }, listHost)));
 
     state.refs.rules = {
       deviceFilter: deviceFilter,
+      search: search,
       listHost: listHost,
       countLabel: countLabel,
+      bulk: bulk,
       formCtl: formCtl
     };
   }
@@ -1997,11 +2255,25 @@
     return meta ? meta.label : (status || '未知');
   }
 
+  function filteredRules() {
+    const query = state.ruleQuery.trim().toLowerCase();
+    if (!query) return state.rules;
+    return state.rules.filter((rule) => {
+      const fields = [rule.id, rule.name, rule.proto, rule.local_addr, rule.domain, rule.path,
+        rule.public_addr, rule.device_name, rule.remote_port];
+      return fields.some((field) => String(field === null || field === undefined ? '' : field).toLowerCase().includes(query));
+    });
+  }
+
   function renderRulesTable() {
     const refs = state.refs.rules;
     if (!refs || state.route !== 'rules') return;
-    refs.countLabel.textContent = state.rules.length ? '共 ' + state.rules.length + ' 条' : '';
+    const rows = filteredRules();
+    pruneSelection(state.ruleSelected, rows);
     if (!state.rules.length) {
+      state.ruleSelected.clear();
+      refs.countLabel.textContent = '';
+      refs.bulk.hidden = true;
       if (!state.allDevices.length) {
         refs.listHost.replaceChildren(emptyState('还没有设备接入',
           '请先到「设备」页批准设备，然后才能创建映射。',
@@ -2022,9 +2294,73 @@
       }
       return;
     }
-    withScrollPreserved(() => refs.listHost.replaceChildren(dataTable(RULE_COLUMNS, state.rules, (tr, rule) => {
+    refs.countLabel.textContent = rows.length === state.rules.length
+      ? '共 ' + state.rules.length + ' 条'
+      : '匹配 ' + rows.length + ' / 共 ' + state.rules.length + ' 条';
+    renderRuleBulkBar();
+    if (!rows.length) {
+      refs.listHost.replaceChildren(emptyState('没有匹配的映射', '试试其他关键词，或清空搜索。'));
+      return;
+    }
+    const columns = [ruleSelectionColumn(rows)].concat(RULE_COLUMNS);
+    withScrollPreserved(() => refs.listHost.replaceChildren(dataTable(columns, rows, (tr, rule) => {
       tr.dataset.ruleId = rule.id;
     })));
+  }
+
+  function ruleSelectionColumn(rows) {
+    return selectionColumn(state.ruleSelected, rows, {
+      role: 'rule-select',
+      selectAllLabel: '选择当前列表全部映射',
+      rowLabel: (rule) => '选择映射 ' + (rule.name || rule.id),
+      onChange: syncRuleSelectionUI
+    });
+  }
+
+  function syncRuleSelectionUI() {
+    const refs = state.refs.rules;
+    if (!refs || state.route !== 'rules') return;
+    const rows = filteredRules();
+    Array.prototype.forEach.call(refs.listHost.querySelectorAll('[data-role="rule-select"]'), (box) => {
+      box.checked = state.ruleSelected.has(box.dataset.id);
+    });
+    const all = refs.listHost.querySelector('[data-role="rule-select-all"]');
+    if (all) {
+      const picked = rows.filter((rule) => state.ruleSelected.has(rule.id)).length;
+      all.checked = rows.length > 0 && picked === rows.length;
+      all.indeterminate = picked > 0 && picked < rows.length;
+    }
+    renderRuleBulkBar();
+  }
+
+  function renderRuleBulkBar() {
+    const refs = state.refs.rules;
+    if (!refs || !refs.bulk) return;
+    const selected = state.rules.filter((rule) => state.ruleSelected.has(rule.id));
+    if (!selected.length) {
+      refs.bulk.hidden = true;
+      refs.bulk.replaceChildren();
+      return;
+    }
+    const disabled = selected.filter((rule) => !rule.enabled);
+    const enabled = selected.filter((rule) => rule.enabled);
+    const actions = [];
+    if (disabled.length) {
+      actions.push(actionButton('启用 ' + disabled.length, 'btn-primary btn-sm', () => batchRules('enable')));
+    }
+    if (enabled.length) {
+      actions.push(actionButton('停用 ' + enabled.length, 'btn-ghost btn-sm', () => batchRules('disable')));
+    }
+    actions.push(actionButton('删除 ' + selected.length, 'btn-ghost-danger btn-sm', () => batchRules('delete')));
+    actions.push(actionButton('取消选择', 'btn-ghost btn-sm', () => {
+      state.ruleSelected.clear();
+      syncRuleSelectionUI();
+    }));
+    refs.bulk.hidden = false;
+    refs.bulk.replaceChildren(
+      el('span', { class: 'bulk-count', text: '已选 ' + selected.length + ' 条映射' }),
+      el('span', { class: 'toolbar-spacer' }),
+      el('div', { class: 'actions' }, actions));
   }
 
   const RULE_COLUMNS = [
@@ -2209,6 +2545,38 @@
     await apiRequest('/rules/' + encodeURIComponent(rule.id), { method: 'DELETE' });
     toast('映射已删除', 'success');
     await afterDataChange();
+  }
+
+  async function batchRules(action) {
+    const selected = state.rules.filter((rule) => state.ruleSelected.has(rule.id));
+    let targets;
+    if (action === 'enable') {
+      targets = selected.filter((rule) => !rule.enabled);
+    } else if (action === 'disable') {
+      targets = selected.filter((rule) => rule.enabled);
+    } else {
+      targets = selected;
+    }
+    if (!targets.length) return;
+
+    if (action === 'delete') {
+      const confirmed = await askConfirm({
+        title: '批量删除映射',
+        message: '确定删除选中的 ' + targets.length + ' 条映射吗？',
+        details: ['删除后公网监听立即停止，无法恢复。'],
+        confirmText: '删除映射',
+        danger: true
+      });
+      if (!confirmed) return;
+    }
+
+    const labels = {
+      enable: '已启用 {n} 条映射',
+      disable: '已停用 {n} 条映射',
+      delete: '已删除 {n} 条映射'
+    };
+    await runBatch('/rules/batch', action, targets.map((rule) => rule.id),
+      state.ruleSelected, labels[action]);
   }
 
   // ===================== 12. 日志 =====================

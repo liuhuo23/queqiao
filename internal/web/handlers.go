@@ -194,7 +194,29 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		devices = filtered
 	}
+	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		filtered := make([]DeviceView, 0, len(devices))
+		for _, d := range devices {
+			if deviceMatches(d, q) {
+				filtered = append(filtered, d)
+			}
+		}
+		devices = filtered
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}
+
+func deviceMatches(d DeviceView, query string) bool {
+	q := strings.ToLower(query)
+	fields := []string{
+		d.ID, d.Name, d.Hostname, d.KeyCode, d.LastIP, d.OS, d.Arch, d.Note, d.Status,
+	}
+	for _, field := range fields {
+		if strings.Contains(strings.ToLower(field), q) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) actor(r *http.Request) (actor, ip string) {
@@ -275,6 +297,79 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+func (s *Server) handleBatchDevices(w http.ResponseWriter, r *http.Request) {
+	in, err := readBatchRequest(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	switch in.Action {
+	case "approve", "reject", "block", "unblock", "delete":
+	default:
+		writeErr(w, NewErr(http.StatusBadRequest, "invalid_action", "不支持的批量设备操作：%s", in.Action))
+		return
+	}
+	actor, ip := s.actor(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": s.be.BatchDevices(in.Action, in.IDs, actor, ip),
+	})
+}
+
+func (s *Server) handleBatchRules(w http.ResponseWriter, r *http.Request) {
+	in, err := readBatchRequest(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	switch in.Action {
+	case "enable", "disable", "delete":
+	default:
+		writeErr(w, NewErr(http.StatusBadRequest, "invalid_action", "不支持的批量映射操作：%s", in.Action))
+		return
+	}
+	actor, ip := s.actor(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": s.be.BatchRules(in.Action, in.IDs, actor, ip),
+	})
+}
+
+const maxBatchIDs = 500
+
+func readBatchRequest(r *http.Request) (BatchRequest, error) {
+	var in BatchRequest
+	if err := readJSON(r, &in); err != nil {
+		return BatchRequest{}, err
+	}
+	in.Action = strings.ToLower(strings.TrimSpace(in.Action))
+	if in.Action == "" {
+		return BatchRequest{}, NewErr(http.StatusBadRequest, "invalid_request", "action 不能为空")
+	}
+	if len(in.IDs) == 0 {
+		return BatchRequest{}, NewErr(http.StatusBadRequest, "invalid_request", "ids 不能为空")
+	}
+	if len(in.IDs) > maxBatchIDs {
+		return BatchRequest{}, NewErr(http.StatusBadRequest, "too_many_ids", "单次最多操作 %d 项", maxBatchIDs)
+	}
+	seen := make(map[string]struct{}, len(in.IDs))
+	ids := make([]string, 0, len(in.IDs))
+	for _, id := range in.IDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return BatchRequest{}, NewErr(http.StatusBadRequest, "invalid_request", "ids 不能为空")
+	}
+	in.IDs = ids
+	return in, nil
+}
+
 func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	actor, ip := s.actor(r)
 	if err := s.be.DeleteDevice(r.PathValue("id"), actor, ip); err != nil {
@@ -285,7 +380,34 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"rules": s.be.Rules(r.URL.Query().Get("device_id"))})
+	rules := s.be.Rules(r.URL.Query().Get("device_id"))
+	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		filtered := make([]RuleView, 0, len(rules))
+		for _, rule := range rules {
+			if ruleMatches(rule, q) {
+				filtered = append(filtered, rule)
+			}
+		}
+		rules = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+}
+
+func ruleMatches(rule RuleView, query string) bool {
+	q := strings.ToLower(query)
+	fields := []string{
+		rule.ID, rule.Name, rule.Proto, rule.LocalAddr, rule.Domain, rule.Path,
+		rule.PublicAddr, rule.DeviceName,
+	}
+	if rule.RemotePort > 0 {
+		fields = append(fields, strconv.Itoa(rule.RemotePort))
+	}
+	for _, field := range fields {
+		if strings.Contains(strings.ToLower(field), q) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleCreateRule(w http.ResponseWriter, r *http.Request) {

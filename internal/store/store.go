@@ -372,6 +372,62 @@ func (s *Store) UpdateRule(id string, fn func(*Rule) error) (Rule, error) {
 	return Rule{}, ErrNotFound
 }
 
+// BatchUpdateRules 批量修改规则并只落盘一次；fn 返回 false 表示该规则无需改动。
+func (s *Store) BatchUpdateRules(ids []string, fn func(*Rule) bool) ([]Rule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	now := time.Now().UTC()
+	updated := make([]Rule, 0, len(ids))
+	for _, r := range s.d.Rules {
+		if _, ok := wanted[r.ID]; !ok {
+			continue
+		}
+		if !fn(r) {
+			continue
+		}
+		r.UpdatedAt = now
+		updated = append(updated, cloneRule(r))
+	}
+	if len(updated) == 0 {
+		return nil, nil
+	}
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// BatchDeleteRules 批量删除规则并只落盘一次，返回被删除的规则。
+func (s *Store) BatchDeleteRules(ids []string) ([]Rule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	kept := s.d.Rules[:0]
+	deleted := make([]Rule, 0, len(ids))
+	for _, r := range s.d.Rules {
+		if _, ok := wanted[r.ID]; ok {
+			deleted = append(deleted, cloneRule(r))
+			continue
+		}
+		kept = append(kept, r)
+	}
+	s.d.Rules = kept
+	if len(deleted) == 0 {
+		return nil, nil
+	}
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	return deleted, nil
+}
+
 // DeleteRule 删除规则。
 func (s *Store) DeleteRule(id string) error {
 	s.mu.Lock()
