@@ -2,6 +2,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
@@ -62,7 +63,7 @@ type DeviceView struct {
 	RuleCount   int        `json:"rule_count"`
 }
 
-// RuleView 是规则列表项（含运行时状态与流量）。
+// RuleView 是规则列表项（含运行时状态、流量与本地服务健康状态）。
 type RuleView struct {
 	store.Rule
 	DeviceName   string `json:"device_name"`
@@ -73,6 +74,8 @@ type RuleView struct {
 	BytesOut     int64  `json:"bytes_out"`
 	ConnsCurrent int64  `json:"conns_current"`
 	ConnsTotal   int64  `json:"conns_total"`
+	Healthy      *bool  `json:"healthy,omitempty"`
+	HealthError  string `json:"health_error,omitempty"`
 }
 
 // ServerInfo 是服务端基本信息。
@@ -130,6 +133,7 @@ type RuleInput struct {
 	LocalAddr  string `json:"local_addr"`
 	RemotePort int    `json:"remote_port"`
 	Domain     string `json:"domain"`
+	Path       string `json:"path"`
 	Enabled    *bool  `json:"enabled"`
 }
 
@@ -139,6 +143,7 @@ type RulePatch struct {
 	LocalAddr  *string `json:"local_addr"`
 	RemotePort *int    `json:"remote_port"`
 	Domain     *string `json:"domain"`
+	Path       *string `json:"path"`
 	Enabled    *bool   `json:"enabled"`
 }
 
@@ -175,6 +180,7 @@ type Backend interface {
 	UpdateSettings(in SettingsPatch, actor, ip string) (store.Settings, error)
 	Logs(kind string, limit int) []LogEntry
 	Metrics() string
+	SubscribeEvents(ctx context.Context) <-chan struct{}
 
 	VerifyLogin(username, password, ip string) (AdminView, bool)
 	GetAdmin(id string) (AdminView, bool)
@@ -216,6 +222,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/password", s.auth(s.handleChangePassword))
 
 	mux.HandleFunc("GET /api/v1/overview", s.auth(s.handleOverview))
+	mux.HandleFunc("GET /api/v1/events", s.auth(s.handleEvents))
 
 	mux.HandleFunc("GET /api/v1/devices", s.auth(s.handleDevices))
 	mux.HandleFunc("POST /api/v1/devices/{id}/approve", s.auth(s.handleApproveDevice))

@@ -218,7 +218,11 @@ func (s *session) readControl() {
 		case protocol.TypeStats:
 			var m protocol.Stats
 			if err := json.Unmarshal(raw, &m); err == nil {
+				for _, rs := range m.Rules {
+					s.srv.tunnels.setRuleHealth(rs.RuleID, rs.Healthy, rs.HealthError, rs.HealthKnown)
+				}
 				s.srv.log.Debug("收到 Agent 统计", "device_id", s.deviceID, "rules", len(m.Rules))
+				s.srv.notify()
 			}
 		case protocol.TypeEvent:
 			var m protocol.Event

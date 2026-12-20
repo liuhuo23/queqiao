@@ -49,6 +49,7 @@ type Rule struct {
 	LocalAddr  string    `json:"local_addr"`
 	RemotePort int       `json:"remote_port,omitempty"`
 	Domain     string    `json:"domain,omitempty"`
+	Path       string    `json:"path,omitempty"`
 	Enabled    bool      `json:"enabled"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`

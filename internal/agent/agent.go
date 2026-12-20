@@ -60,6 +60,9 @@ type Agent struct {
 	statsMu sync.Mutex
 	stats   map[string]*ruleCounters
 
+	healthMu sync.Mutex
+	health   map[string]ruleHealth
+
 	// lastRev 记录已应用的最新配置版本，用于丢弃乱序到达的旧配置。
 	lastRev atomic.Int64
 
@@ -70,6 +73,14 @@ type ruleCounters struct {
 	bytesIn    atomic.Int64
 	bytesOut   atomic.Int64
 	connsTotal atomic.Int64
+}
+
+// ruleHealth 是本地服务可达性探测结果。
+type ruleHealth struct {
+	Known   bool
+	Healthy bool
+	Error   string
+	At      time.Time
 }
 
 // retryError 表示应退避重试（或致命）的连接错误。
@@ -106,13 +117,14 @@ func New(opts Options) (*Agent, error) {
 		state.ServerAddr = normalizeServerAddr(opts.ServerAddr)
 	}
 	a := &Agent{
-		opts:  opts,
-		log:   opts.Log,
-		state: state,
-		pub:   pub,
-		priv:  priv,
-		rules: map[string]protocol.RuleSpec{},
-		stats: map[string]*ruleCounters{},
+		opts:   opts,
+		log:    opts.Log,
+		state:  state,
+		pub:    pub,
+		priv:   priv,
+		rules:  map[string]protocol.RuleSpec{},
+		stats:  map[string]*ruleCounters{},
+		health: map[string]ruleHealth{},
 	}
 	if err := a.state.Save(a.opts.StateDir); err != nil {
 		return nil, err
@@ -356,6 +368,7 @@ func (a *Agent) serveSession(ctx context.Context, mux *yamux.Session) error {
 
 	go s.readControl()
 	go s.acceptData()
+	go s.healthLoop(ctx)
 
 	statsTicker := time.NewTicker(statsEvery)
 	defer statsTicker.Stop()
@@ -453,12 +466,18 @@ func (a *Agent) applyConfig(specs []protocol.RuleSpec) error {
 	a.mu.Lock()
 	a.rules = next
 	a.mu.Unlock()
+	a.healthMu.Lock()
+	// 新配置的健康状态先标记为未知，等首次探测后再上报。
+	a.health = make(map[string]ruleHealth, len(next))
+	a.healthMu.Unlock()
 	if len(rejected) > 0 {
 		msg := "以下映射的本地地址被安全策略拒绝（默认只允许 loopback，可用 -allow-lan 放开私网）：" + strings.Join(rejected, ", ")
 		a.log.Warn(msg)
+		go a.checkAllHealth()
 		return errors.New(msg)
 	}
 	a.log.Info("配置已更新", "rules", len(next))
+	go a.checkAllHealth()
 	return nil
 }
 
@@ -511,14 +530,72 @@ func (s *clientSession) sendStats() error {
 	s.a.mu.RUnlock()
 	for _, id := range ids {
 		c := s.a.counterFor(id)
+		h := s.a.healthFor(id)
 		stats.Rules = append(stats.Rules, protocol.RuleStats{
-			RuleID:     id,
-			BytesIn:    c.bytesIn.Load(),
-			BytesOut:   c.bytesOut.Load(),
-			ConnsTotal: c.connsTotal.Load(),
+			RuleID:      id,
+			BytesIn:     c.bytesIn.Load(),
+			BytesOut:    c.bytesOut.Load(),
+			ConnsTotal:  c.connsTotal.Load(),
+			HealthKnown: h.Known,
+			Healthy:     h.Healthy,
+			HealthError: h.Error,
 		})
 	}
 	return s.send(&stats)
+}
+
+// healthLoop 定期探测每条映射的本地服务，结果随 stats 上报。
+func (s *clientSession) healthLoop(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	s.a.checkAllHealth()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case <-ticker.C:
+			s.a.checkAllHealth()
+		}
+	}
+}
+
+func (a *Agent) checkAllHealth() {
+	a.mu.RLock()
+	rules := make([]protocol.RuleSpec, 0, len(a.rules))
+	for _, r := range a.rules {
+		rules = append(rules, r)
+	}
+	a.mu.RUnlock()
+
+	var wg sync.WaitGroup
+	for _, r := range rules {
+		wg.Add(1)
+		go func(r protocol.RuleSpec) {
+			defer wg.Done()
+			healthy, errMsg := probeLocal(r.LocalAddr)
+			a.healthMu.Lock()
+			a.health[r.ID] = ruleHealth{Known: true, Healthy: healthy, Error: errMsg, At: time.Now().UTC()}
+			a.healthMu.Unlock()
+		}(r)
+	}
+	wg.Wait()
+}
+
+func probeLocal(addr string) (bool, string) {
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return false, err.Error()
+	}
+	_ = conn.Close()
+	return true, ""
+}
+
+func (a *Agent) healthFor(ruleID string) ruleHealth {
+	a.healthMu.Lock()
+	defer a.healthMu.Unlock()
+	return a.health[ruleID]
 }
 
 // acceptData 接受服务端打开的数据流。

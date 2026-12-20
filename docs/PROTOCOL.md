@@ -78,7 +78,7 @@ Agent 认证成功后立刻打开第一条 yamux 流，首字节 0x01，之后�
 | config_ack | A→S | revision:int64, ok:bool, error?:string | Agent 应用结果（逐条 dial 检查可选，v1 只校验地址合法性） |
 | ping | S→A | ts:int64 | 服务端每 15s 发；Agent 回 pong |
 | pong | A→S | ts:int64 | 任意控制帧都刷新服务端读截止时间 |
-| stats | A→S | at:int64, rules:[{rule_id, bytes_in, bytes_out, conns_total}] | Agent 侧统计（v1 每 10s；服务端另有公网侧统计） |
+| stats | A→S | at:int64, rules:[{rule_id, bytes_in, bytes_out, conns_total, health_known:bool, healthy:bool, health_error?:string}] | Agent 侧统计与本地服务健康状态（每 10s；服务端另有公网侧统计） |
 | event | A→S | level:string, msg:string, rule_id?:string | Agent 日志上送，进入服务端事件环形缓冲与审计文件 |
 | kick | S→A | reason:string | 设备被删除/封禁/重绑定 → Agent 断开后按退避重连（会被拒绝） |
 | shutdown | S→A | reason:string | 服务端优雅停机，Agent 5s 后重连 |
@@ -86,10 +86,14 @@ Agent 认证成功后立刻打开第一条 yamux 流，首字节 0x01，之后�
 RuleSpec：
 
 ```json
-{"id":"rule_ab12cd34ef56","name":"web","proto":"tcp","local_addr":"127.0.0.1:8080","remote_port":39001,"domain":""}
+{"id":"rule_ab12cd34ef56","name":"web","proto":"http","local_addr":"127.0.0.1:8080","remote_port":0,"domain":"app.example.com","path":"/api"}
 ```
 
-- Agent 收到 config 后：替换本地规则表（只影响后续数据流 dial，不主动监听），回 config_ack；revision 小于已应用值的旧配置会被忽略。
+- `path` 只对 `proto=http` 生效，用于服务端按路径前缀选规则；Agent 只负责把数据流原样转发到 `local_addr`。
+- Agent 每 15s 对所有规则并发做一次 `net.DialTimeout("tcp", local_addr, 2s)`，结果写入 `stats.rules[].health_known/healthy/health_error`；首次探测前 `health_known=false`。
+- HTTPS/SNI 透传不需要协议扩展：服务端从 ClientHello 解析 SNI 后按域名选规则，整段 TLS 字节原样经数据流转发。
+
+- Agent 收到 config 后：替换本地规则表与健康状态（只影响后续数据流 dial，不主动监听），回 config_ack；revision 小于已应用值的旧配置会被忽略。
 - 服务端对同一会话的「计算快照 + 发送」串行化，避免并发修改导致旧配置后到。
 - revision 单调递增（持久化在 <data-dir>/state.json 的 config_revision，重启后继续递增）。
 

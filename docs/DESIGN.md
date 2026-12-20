@@ -181,7 +181,7 @@ Audit   : at, actor, action, target, detail, ip（append-only JSONL）
 规则语义：
 
 - tcp：服务端 0.0.0.0:<remote_port> 监听 → 隧道 → Agent dial local_addr。端口必须在 settings.port_range 内且不冲突（网页可预检）。
-- http：服务端共享一个 HTTP 监听，按 Host 头匹配 domain → 隧道 → local_addr（含 WebSocket；v1 明文 HTTP，TLS 由前端 nginx 终止）。
+- http：服务端共享一个 HTTP/HTTPS 监听。明文请求按 Host + 最长路径前缀匹配 domain/path → 隧道 → local_addr（含 WebSocket），并注入可信 `X-Forwarded-For` / `X-Real-IP` / `X-Forwarded-Proto` / `X-Forwarded-Host`；TLS 请求从 ClientHello 解析 SNI，按域名匹配后整段字节透传到 local_addr（不终止 TLS，因此路径路由不适用于 HTTPS）。
 - local_addr 默认只允许 loopback；Agent 需显式 -allow-lan 才允许私网地址，防止被入侵的服务端当内网跳板。
 
 ---
@@ -199,7 +199,8 @@ Audit   : at, actor, action, target, detail, ip（append-only JSONL）
 
 前端只依赖 fetch；变更接口需 CSRF 头；输出一律 textContent 防 XSS；CSP 头。
 
-**自动刷新策略**（避免刷新打断操作）：默认 4s 轮询（日志 8s），但只有数据签名变化时才整页重绘；
+**实时刷新策略**：登录后前端连接 `/api/v1/events`（SSE），服务端在设备/规则/设置/流量/健康状态变化时推送 update；
+前端收到后按需刷新当前视图，只有数据签名变化时才整页重绘。SSE 断线时自动回退到 4s 轮询（日志 8s）并后台重连。
 心跳/流量/运行时长等易变字段原地更新文本；重绘前后保持滚动位置；用户正在输入、打开弹窗或选中文本时自动暂停；
 顶栏提供「自动刷新」开关（持久化到 localStorage）与「刷新」按钮；页面不可见时暂停轮询。
 
@@ -225,7 +226,7 @@ Audit   : at, actor, action, target, detail, ip（append-only JSONL）
 
 - 日志：slog，默认文本进 journald，-log-format json 可切。
 - 审计：所有管理动作写 audit.jsonl，网页可查。
-- 指标：/metrics（Prometheus 文本格式；在线设备、连接数、字节数、认证失败数）。
+- 指标：/metrics（Prometheus 文本格式；全局在线设备/连接/字节/认证失败，以及按设备在线状态、按规则流量/连接/健康状态）。
 - 流量：服务端按规则统计上下行字节/连接数，网页展示。
 
 ---
@@ -284,9 +285,9 @@ go build -o dist/queqiao ./cmd/queqiao
 
 | 阶段 | 内容 | 状态 |
 |------|------|------|
-| M1 | 骨架 + 协议 + 认证 + TCP 映射 + 管理台（登录/设备审批/规则 CRUD）+ 端到端冒烟 | 本次交付 |
-| M2 | HTTP 域名映射、SSE 实时状态、Prometheus、Agent 服务自安装 | 下一阶段 |
-| M3 | 审计查询、设备分组、限流策略、Let's Encrypt | 后续 |
-| M4 | SQLite、多管理员/RBAC、UDP、健康检查 | 后续 |
+| M1 | 骨架 + 协议 + 认证 + TCP 映射 + 管理台（登录/设备审批/规则 CRUD）+ 端到端冒烟 | 已完成 |
+| M2 | HTTP SNI 透传 + 路径路由 + XFF、SSE 实时状态、Agent 健康检查、按设备/规则 Prometheus 指标 | 已完成 |
+| M3 | 审计查询、设备分组、限流策略、多管理员/RBAC、Let's Encrypt | 后续 |
+| M4 | SQLite、UDP、集群 | 后续 |
 
 实现任务拆分与文件归属见 docs/AGENT_TASKS.md；接口契约见 docs/API.md 与 docs/PROTOCOL.md。

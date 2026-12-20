@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -67,6 +68,7 @@ type tunnelManager struct {
 
 	counters sync.Map // ruleID -> *counters
 	errs     sync.Map // ruleID -> string
+	health   sync.Map // ruleID -> ruleHealth
 
 	limiter *connLimiter
 	httpErr string
@@ -275,50 +277,291 @@ func (t *tunnelManager) acceptHTTP(ln net.Listener) {
 func (t *tunnelManager) handleHTTPConn(c net.Conn) {
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	br := bufio.NewReaderSize(c, 4096)
-	head, host, err := readHTTPHead(br, maxHTTPHead)
+	first, err := br.Peek(1)
+	if err != nil {
+		_ = c.Close()
+		return
+	}
+	if first[0] == 0x16 {
+		preface, sni, err := readTLSClientHello(br, 64*1024)
+		if err != nil {
+			writeHTTPError(c, 400, "bad TLS ClientHello")
+			_ = c.Close()
+			return
+		}
+		rule, ok := t.findTLSRule(sni)
+		if !ok {
+			writeHTTPError(c, 404, "no matching tunnel for SNI "+sni)
+			_ = c.Close()
+			return
+		}
+		_ = c.SetReadDeadline(time.Time{})
+		t.handlePublicConn(rule.ID, c, br, preface)
+		return
+	}
+
+	head, meta, err := readHTTPHead(br, maxHTTPHead)
 	if err != nil {
 		writeHTTPError(c, 400, "bad request")
 		_ = c.Close()
 		return
 	}
-	_ = c.SetReadDeadline(time.Time{})
-	rule, ok := t.findHTTPRule(host)
+	rule, ok := t.findHTTPRule(meta.host, meta.path)
 	if !ok {
-		writeHTTPError(c, 404, "no matching tunnel for host "+host)
+		writeHTTPError(c, 404, "no matching tunnel for host "+meta.host+meta.path)
 		_ = c.Close()
 		return
 	}
+	_ = c.SetReadDeadline(time.Time{})
+	head = rewriteForwardedHead(head, remoteHost(c), meta.host)
 	t.handlePublicConn(rule.ID, c, br, head)
 }
 
-func (t *tunnelManager) findHTTPRule(host string) (store.Rule, bool) {
+type httpRequestMeta struct {
+	host string
+	path string
+}
+
+// findHTTPRule 按 Host + 路径前缀匹配规则，最长路径优先。
+func (t *tunnelManager) findHTTPRule(host, reqPath string) (store.Rule, bool) {
 	if host == "" {
 		return store.Rule{}, false
 	}
+	var best store.Rule
+	bestLen := -1
 	for _, r := range t.srv.store.ListRules("") {
-		if r.Proto == store.ProtoHTTP && r.Enabled &&
-			strings.EqualFold(r.Domain, host) && t.srv.sessions.online(r.DeviceID) {
-			return r, true
+		if r.Proto != store.ProtoHTTP || !r.Enabled ||
+			!strings.EqualFold(r.Domain, host) || !t.srv.sessions.online(r.DeviceID) {
+			continue
+		}
+		if !matchPath(r.Path, reqPath) {
+			continue
+		}
+		if len(r.Path) > bestLen {
+			best = r
+			bestLen = len(r.Path)
 		}
 	}
-	return store.Rule{}, false
+	return best, bestLen >= 0
 }
 
-// readHTTPHead 读取 HTTP 请求头原始字节（用于原样转发），并解析 Host。
-func readHTTPHead(br *bufio.Reader, max int) ([]byte, string, error) {
+// findTLSRule 按 SNI 匹配 HTTPS 透传规则；无法看到路径，优先使用无路径规则。
+func (t *tunnelManager) findTLSRule(host string) (store.Rule, bool) {
+	if host == "" {
+		return store.Rule{}, false
+	}
+	var fallback store.Rule
+	bestLen := -1
+	for _, r := range t.srv.store.ListRules("") {
+		if r.Proto != store.ProtoHTTP || !r.Enabled ||
+			!strings.EqualFold(r.Domain, host) || !t.srv.sessions.online(r.DeviceID) {
+			continue
+		}
+		if r.Path == "" {
+			return r, true
+		}
+		if len(r.Path) > bestLen {
+			fallback = r
+			bestLen = len(r.Path)
+		}
+	}
+	return fallback, bestLen >= 0
+}
+
+func matchPath(rulePath, reqPath string) bool {
+	if rulePath == "" || rulePath == "/" {
+		return true
+	}
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	if reqPath == rulePath {
+		return true
+	}
+	return strings.HasPrefix(reqPath, rulePath) && len(reqPath) > len(rulePath) && reqPath[len(rulePath)] == '/'
+}
+
+// readHTTPHead 读取 HTTP 请求头原始字节（用于原样转发），并解析 Host 与路径。
+func readHTTPHead(br *bufio.Reader, max int) ([]byte, httpRequestMeta, error) {
 	var head []byte
 	for len(head) < max {
 		b, err := br.ReadByte()
 		if err != nil {
-			return nil, "", err
+			return nil, httpRequestMeta{}, err
 		}
 		head = append(head, b)
 		if len(head) >= 4 && head[len(head)-4] == '\r' && head[len(head)-3] == '\n' &&
 			head[len(head)-2] == '\r' && head[len(head)-1] == '\n' {
-			return head, parseHTTPHost(head), nil
+			return head, parseHTTPRequest(head), nil
 		}
 	}
-	return nil, "", fmt.Errorf("请求头过大")
+	return nil, httpRequestMeta{}, fmt.Errorf("请求头过大")
+}
+
+func parseHTTPRequest(head []byte) httpRequestMeta {
+	lines := strings.Split(string(head), "\r\n")
+	meta := httpRequestMeta{path: "/"}
+	if len(lines) > 0 {
+		if parts := strings.SplitN(lines[0], " ", 3); len(parts) >= 2 && parts[1] != "" {
+			meta.path = parts[1]
+			if i := strings.IndexAny(meta.path, "?#"); i >= 0 {
+				meta.path = meta.path[:i]
+			}
+			if meta.path == "" {
+				meta.path = "/"
+			}
+		}
+	}
+	meta.host = parseHTTPHost(head)
+	return meta
+}
+
+// readTLSClientHello 读取并解析 TLS ClientHello，返回原始字节与 SNI。
+func readTLSClientHello(br *bufio.Reader, max int) ([]byte, string, error) {
+	var preface []byte
+	var handshake []byte
+	for {
+		var hdr [5]byte
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			return nil, "", err
+		}
+		if hdr[0] != 0x16 {
+			return nil, "", fmt.Errorf("not a TLS handshake record")
+		}
+		n := int(binary.BigEndian.Uint16(hdr[3:5]))
+		if n <= 0 || len(preface)+5+n > max {
+			return nil, "", fmt.Errorf("TLS ClientHello too large")
+		}
+		payload := make([]byte, n)
+		if _, err := io.ReadFull(br, payload); err != nil {
+			return nil, "", err
+		}
+		preface = append(preface, hdr[:]...)
+		preface = append(preface, payload...)
+		handshake = append(handshake, payload...)
+		if len(handshake) >= 4 {
+			want := 4 + int(handshake[1])<<16 + int(handshake[2])<<8 + int(handshake[3])
+			if len(handshake) >= want {
+				break
+			}
+		}
+	}
+	if len(handshake) < 4 || handshake[0] != 1 {
+		return nil, "", fmt.Errorf("not a ClientHello")
+	}
+	want := 4 + int(handshake[1])<<16 + int(handshake[2])<<8 + int(handshake[3])
+	if len(handshake) < want {
+		return nil, "", fmt.Errorf("incomplete ClientHello")
+	}
+	sni := parseSNI(handshake[4:want])
+	if sni == "" {
+		return nil, "", fmt.Errorf("ClientHello has no SNI")
+	}
+	return preface, sni, nil
+}
+
+func parseSNI(b []byte) string {
+	if len(b) < 35 {
+		return ""
+	}
+	p := 2 + 32 // legacy_version + random
+	if p >= len(b) {
+		return ""
+	}
+	sidLen := int(b[p])
+	p++
+	if p+sidLen > len(b) {
+		return ""
+	}
+	p += sidLen
+	if p+2 > len(b) {
+		return ""
+	}
+	csLen := int(binary.BigEndian.Uint16(b[p:]))
+	p += 2
+	if p+csLen > len(b) {
+		return ""
+	}
+	p += csLen
+	if p >= len(b) {
+		return ""
+	}
+	compLen := int(b[p])
+	p++
+	if p+compLen > len(b) {
+		return ""
+	}
+	p += compLen
+	if p+2 > len(b) {
+		return ""
+	}
+	extLen := int(binary.BigEndian.Uint16(b[p:]))
+	p += 2
+	end := p + extLen
+	if end > len(b) {
+		end = len(b)
+	}
+	for p+4 <= end {
+		typ := binary.BigEndian.Uint16(b[p:])
+		l := int(binary.BigEndian.Uint16(b[p+2:]))
+		p += 4
+		if p+l > end {
+			return ""
+		}
+		if typ == 0 {
+			data := b[p : p+l]
+			if len(data) < 2 {
+				return ""
+			}
+			listLen := int(binary.BigEndian.Uint16(data))
+			q := 2
+			for q+3 <= len(data) && q < 2+listLen {
+				nameType := data[q]
+				nameLen := int(binary.BigEndian.Uint16(data[q+1:]))
+				q += 3
+				if q+nameLen > len(data) {
+					return ""
+				}
+				if nameType == 0 {
+					return strings.ToLower(string(data[q : q+nameLen]))
+				}
+				q += nameLen
+			}
+			return ""
+		}
+		p += l
+	}
+	return ""
+}
+
+// rewriteForwardedHead 重写请求头：去掉客户端伪造的转发头，写入可信来源信息。
+func rewriteForwardedHead(head []byte, clientIP, host string) []byte {
+	lines := strings.Split(string(head), "\r\n")
+	if len(lines) == 0 {
+		return head
+	}
+	out := make([]string, 0, len(lines)+4)
+	out = append(out, lines[0])
+	for _, line := range lines[1:] {
+		if line == "" {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.HasPrefix(low, "x-forwarded-") ||
+			strings.HasPrefix(low, "x-real-ip:") ||
+			strings.HasPrefix(low, "forwarded:") {
+			continue
+		}
+		out = append(out, line)
+	}
+	if host != "" {
+		out = append(out, "X-Forwarded-Host: "+host)
+	}
+	if clientIP != "" {
+		out = append(out, "X-Forwarded-For: "+clientIP, "X-Real-IP: "+clientIP)
+	}
+	out = append(out, "X-Forwarded-Proto: http")
+	return []byte(strings.Join(out, "\r\n") + "\r\n\r\n")
 }
 
 func parseHTTPHost(head []byte) string {

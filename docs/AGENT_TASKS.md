@@ -38,7 +38,8 @@ internal/web 只通过 `Backend` 接口访问运行时，不依赖 internal/serv
 | internal/store/{model,store}.go | 数据模型、原子 JSON 持久化、CRUD、审计 JSONL |
 | internal/server/server.go | 启动/关闭、控制端口 accept、认证握手、会话建立 |
 | internal/server/session.go | 控制流循环、心跳、配置下发、数据流打开与双向转发 |
-| internal/server/tunnels.go | 公网 TCP 监听生命周期、HTTP 域名路由、规则运行时状态/统计 |
+| internal/server/tunnels.go | 公网 TCP 监听生命周期、HTTP/HTTPS 路由（Host/SNI/路径）、转发头、规则运行时状态/统计 |
+| internal/server/hub.go | SSE 订阅广播、规则健康状态快照 |
 | internal/server/backend.go | 管理台 Backend 实现（审批/规则/设置/日志/指标/登录校验） |
 | internal/web/web.go | 路由、认证/CSRF 中间件、静态资源、视图类型、Backend 接口 |
 | internal/web/handlers.go | 全部 JSON API handler |
@@ -62,19 +63,24 @@ internal/web 只通过 `Backend` 接口访问运行时，不依赖 internal/serv
 | T7 | 部署 | deploy/, docs/DEPLOY.md | 服务端 systemd 启动、7600 可达、管理台可访问 |
 | T8 | 测试与文档 | scripts/e2e.sh, docs/ | `go test ./...` 与 `bash scripts/e2e.sh` 全绿 |
 
-### 下一阶段（M2，可并行分派）
+### 已完成（M2）
+
+| ID | 任务 | 写入范围 | 验收 |
+|----|------|----------|------|
+| M2-1 | HTTP 映射增强：HTTPS SNI 透传、路径级路由、X-Forwarded-For/X-Real-IP | internal/server/tunnels.go | e2e：路径转发、XFF 注入、HTTPS SNI 站点可访问 |
+| M2-2 | SSE 实时状态（设备在线/流量/健康） | internal/server/hub.go, internal/web + static | e2e：SSE ready/update；断线回退轮询并重连 |
+| M2-3 | Agent 本地服务健康检查（TCP dial + 状态上报） | internal/agent, protocol | e2e：规则 healthy 上报；单测覆盖可达/不可达 |
+| M2-4 | Prometheus 按设备/规则维度指标 | internal/server/backend.go | /metrics 输出 device_online / rule_bytes / rule_conns / rule_healthy |
+
+### 下一阶段（M3，可并行分派）
 
 | ID | 任务 | 写入范围 | 依赖 | 验收 |
 |----|------|----------|------|------|
-| M2-1 | HTTP 映射增强：HTTPS SNI 透传、路径级路由、响应头 X-Forwarded-For | internal/server/tunnels.go | T4 | 本地 https 站点可通过域名访问；WebSocket 正常 |
-| M2-2 | SSE 实时状态（设备在线/流量） | internal/web + static | T5 | 页面无需轮询即可更新；断线自动重连 |
-| M2-3 | Agent 本地服务健康检查（TCP dial + 状态上报） | internal/agent, protocol | T3 | 设备页显示每条映射的本地可达性 |
-| M2-4 | Prometheus 指标完善 + Grafana 面板示例 | internal/server/backend.go, deploy/ | T5 | /metrics 覆盖每设备/每规则维度 |
-| M2-5 | 管理台增强：批量操作、搜索、日志分页 | internal/web + static | T5 | 200 条规则下操作流畅 |
-| M2-6 | TLS 自动证书（Let's Encrypt / DNS-01） | internal/tlsutil, cmd/queqiaod | T7 | 域名证书自动续期；Agent 可用 -ca 标准校验 |
-| M2-7 | 多管理员 + RBAC（只读/运维/超管） | store, web, server | T5 | 只读账号无法改配置；审计记录操作人 |
+| M3-1 | 管理台增强：批量操作、搜索、日志分页 | internal/web + static | T5 | 200 条规则下操作流畅 |
+| M3-2 | TLS 自动证书（Let's Encrypt / DNS-01） | internal/tlsutil, cmd/queqiaod | T7 | 域名证书自动续期；Agent 可用 -ca 标准校验 |
+| M3-3 | 多管理员 + RBAC（只读/运维/超管） | store, web, server | T5 | 只读账号无法改配置；审计记录操作人 |
 
-### 后续（M3/M4）
+### 后续（M4）
 
 - SQLite 存储（保持 store 接口不变，新增 store/sqlite.go，用 `-store-driver` 切换）
 - UDP 映射（协议新增 `proto="udp"`，服务端用 packet 转发而非 stream）

@@ -92,12 +92,12 @@ ssh -L 7610:127.0.0.1:7610 root@YOUR_SERVER_IP
 # 打开 http://127.0.0.1:7610
 ```
 
-如果要用域名 + HTTPS 暴露，见 deploy/nginx-queqiao.conf（nginx 终止 TLS 后反代到 127.0.0.1:7610）。
+管理台自身仍建议用 SSH 隧道或 nginx 终止 TLS；业务站点的 HTTPS 可以直接走鹊桥的 HTTP/HTTPS 监听：客户端到本地 HTTPS 服务，服务端按 SNI 透传，无需额外反代。
 
 首次登录后：
 1. 「设置」里确认公网主机、端口段；
 2. 修改管理员密码（至少 12 位）；
-3. 需要 HTTP 域名映射时，把 `http_addr` 设为 `:39080`（或替换 frp 后用 `:80`）。
+3. 需要 HTTP/HTTPS 域名映射时，把 `http_addr` 设为 `:39080`（或替换 frp 后用 `:80`）；HTTP 按 Host + 路径前缀路由，HTTPS 按 SNI 透传。
 
 ## 4. 安装客户端（本机 macOS）
 

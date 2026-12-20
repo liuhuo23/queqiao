@@ -51,6 +51,7 @@ type Server struct {
 	tunnels     *tunnelManager
 	stats       *globalStats
 	events      *eventRing
+	hub         *stateHub
 	authLimiter *rateLimiter
 	web         *web.Server
 
@@ -77,6 +78,7 @@ func New(cfg config.Server, st *store.Store, log *slog.Logger) (*Server, error) 
 		sessions:    newRegistry(),
 		stats:       &globalStats{},
 		events:      newEventRing(1000),
+		hub:         newStateHub(),
 		authLimiter: newIPLimiter(10, time.Minute),
 	}
 	s.tunnels = newTunnelManager(s)
@@ -160,8 +162,9 @@ func (s *Server) Start(ctx context.Context) error {
 		Handler:           s.web.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		// SSE 需要长连接；写超时交给各 handler 自己控制。
+		WriteTimeout: 0,
+		IdleTimeout:  120 * time.Second,
 	}
 	go func() {
 		if err := s.webSrv.Serve(wln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -216,6 +219,14 @@ func (s *Server) WebAddr() string { return s.webAddr }
 
 // Uptime 返回运行时长。
 func (s *Server) Uptime() time.Duration { return time.Since(s.startedAt) }
+
+// notify 唤醒所有管理台 SSE 订阅者。
+func (s *Server) notify() { s.hub.notify() }
+
+// SubscribeEvents 返回状态变更信号流，关闭 ctx 时自动退订。
+func (s *Server) SubscribeEvents(ctx context.Context) <-chan struct{} {
+	return s.hub.subscribe(ctx)
+}
 
 func (s *Server) acceptControl(ctx context.Context, ln net.Listener) {
 	for {
@@ -450,6 +461,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	s.stats.sessionsActive.Add(1)
 	defer s.stats.sessionsActive.Add(-1)
 	s.tunnels.reconcileDevice(dev.ID)
+	s.notify()
 
 	seen := time.Now().UTC()
 	_, _ = s.store.UpdateDevice(dev.ID, func(d *store.Device) error {
@@ -470,6 +482,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	s.sessions.remove(sess)
 	s.tunnels.reconcileDevice(dev.ID)
 	s.recordEvent("info", dev.ID, fmt.Sprintf("设备已断开：%s", dev.Name))
+	s.notify()
 	log.Info("设备已断开", "device_id", dev.ID, "name", dev.Name)
 }
 
@@ -487,6 +500,7 @@ func (s *Server) recordEvent(level, deviceID, msg string) {
 		Target: deviceID,
 		Msg:    msg,
 	})
+	s.notify()
 }
 
 func (s *Server) audit(actor, action, target, detail, ip, level string) {
@@ -499,6 +513,7 @@ func (s *Server) audit(actor, action, target, detail, ip, level string) {
 		Detail: detail,
 		IP:     ip,
 	})
+	s.notify()
 }
 
 func yamuxConfig() *yamux.Config {

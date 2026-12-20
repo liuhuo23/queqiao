@@ -79,11 +79,17 @@ func TestRulesUniqueness(t *testing.T) {
 	if s.PortInUse(39002, "") {
 		t.Fatal("未使用端口不应被占用")
 	}
-	if _, err := s.AddRule(&Rule{DeviceID: dev.ID, Proto: ProtoHTTP, LocalAddr: "127.0.0.1:8080", Domain: "a.example.com"}); err != nil {
+	if _, err := s.AddRule(&Rule{DeviceID: dev.ID, Proto: ProtoHTTP, LocalAddr: "127.0.0.1:8080", Domain: "a.example.com", Path: "/api"}); err != nil {
 		t.Fatal(err)
 	}
-	if !s.DomainInUse("A.example.com", "") {
-		t.Fatal("域名匹配应大小写不敏感")
+	if !s.DomainPathInUse("A.example.com", "/api", "") {
+		t.Fatal("域名+路径匹配应大小写不敏感")
+	}
+	if s.DomainPathInUse("A.example.com", "/other", "") {
+		t.Fatal("不同路径不应冲突")
+	}
+	if _, err := s.AddRule(&Rule{DeviceID: dev.ID, Proto: ProtoHTTP, LocalAddr: "127.0.0.1:8080", Domain: "A.example.com", Path: "/api"}); err != ErrConflict {
+		t.Fatal("相同域名+路径应冲突")
 	}
 	if err := s.DeleteRule(r1.ID); err != nil || s.PortInUse(39001, "") {
 		t.Fatal("删除规则失败")

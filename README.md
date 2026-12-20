@@ -140,6 +140,7 @@ make build              # 产出 dist/queqiaod、dist/queqiao
 - 客户端对服务端证书做 TOFU 指纹固定（也可 `-ca` 走标准校验）。
 - Agent 默认只能连本机 loopback，`-allow-lan` 才放开私网，防止服务端被入侵后横向打内网。
 - 管理台：HttpOnly + SameSite Cookie、CSRF 头、PBKDF2、登录限流、默认只监听 127.0.0.1。
+- HTTP 映射：服务端会剥离客户端伪造的 `X-Forwarded-*` / `X-Real-IP`，再写入可信来源、协议与 Host。
 - 完整威胁模型见 [docs/DESIGN.md §8](docs/DESIGN.md)。
 
 ## 关于本项目（AI 开发说明）
@@ -156,7 +157,7 @@ make build              # 产出 dist/queqiaod、dist/queqiao
 ## 状态与路线图
 
 - **M1（已完成）**：TLS 握手 + 密钥认证 + 机器指纹审批、TCP 映射、Web 管理台（登录/设备/映射/日志/设置）、端到端测试、systemd/launchd 安装。
-- **M2**：HTTP 域名映射完善（SNI/HTTPS 透传）、SSE 实时状态、Agent 健康检查、Prometheus 面板。
+- **M2（已完成）**：HTTP 域名映射增强（HTTPS SNI 透传、路径前缀路由、X-Forwarded-For/X-Real-IP）、SSE 实时状态、Agent 本地服务健康检查、Prometheus 按设备/规则指标。
 - **M3**：多管理员/RBAC、审计查询、Let's Encrypt、端口段策略。
 - **M4**：SQLite 存储、UDP、集群。
 

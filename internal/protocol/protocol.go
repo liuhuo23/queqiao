@@ -126,6 +126,7 @@ type RuleSpec struct {
 	LocalAddr  string `json:"local_addr"`
 	RemotePort int    `json:"remote_port,omitempty"`
 	Domain     string `json:"domain,omitempty"`
+	Path       string `json:"path,omitempty"`
 }
 
 // Config 是全量配置快照。
@@ -155,12 +156,15 @@ type Pong struct {
 	TS   int64  `json:"ts"`
 }
 
-// RuleStats 是单条规则的 Agent 侧统计。
+// RuleStats 是单条规则的 Agent 侧统计与本地服务健康状态。
 type RuleStats struct {
-	RuleID     string `json:"rule_id"`
-	BytesIn    int64  `json:"bytes_in"`
-	BytesOut   int64  `json:"bytes_out"`
-	ConnsTotal int64  `json:"conns_total"`
+	RuleID      string `json:"rule_id"`
+	BytesIn     int64  `json:"bytes_in"`
+	BytesOut    int64  `json:"bytes_out"`
+	ConnsTotal  int64  `json:"conns_total"`
+	HealthKnown bool   `json:"health_known"`
+	Healthy     bool   `json:"healthy"`
+	HealthError string `json:"health_error,omitempty"`
 }
 
 // Stats 是 Agent 定期上报的统计。

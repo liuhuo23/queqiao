@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -136,6 +137,50 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.be.Overview())
+}
+
+// handleEvents 通过 SSE 推送状态变更，前端收到后按需刷新当前视图。
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, NewErr(http.StatusInternalServerError, "stream_unsupported", "当前连接不支持流式响应"))
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	if _, err := io.WriteString(w, "event: ready\ndata: {}\n\n"); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	events := s.be.SubscribeEvents(r.Context())
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-events:
+			if _, err := io.WriteString(w, "event: update\ndata: {}\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-heartbeat.C:
+			// 心跳同时续期管理员会话；会话失效时通知前端回到登录页。
+			if _, ok := s.currentSession(r); !ok {
+				_, _ = io.WriteString(w, "event: expired\ndata: {}\n\n")
+				flusher.Flush()
+				return
+			}
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {

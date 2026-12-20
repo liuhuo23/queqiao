@@ -237,7 +237,11 @@
     refs: {},               // 当前页面需要保留的 DOM 引用（列表容器、筛选控件等）
     autoRefresh: true,      // 自动刷新开关（顶栏可切换，持久化到 localStorage）
     signatures: {},         // 各视图数据签名：内容没变时跳过整页重绘
-    overviewRefs: null      // 概览页需要原地更新的节点（运行时长/流量/连接数）
+    overviewRefs: null,     // 概览页需要原地更新的节点（运行时长/流量/连接数）
+    eventSource: null,      // SSE 连接（状态变更推送）
+    sseConnected: false,    // SSE 是否已连接
+    sseRefreshTimer: null,  // SSE 刷新防抖
+    sseRetryTimer: null     // SSE 断线重连定时器
   };
 
   const VIEWS = {};
@@ -617,6 +621,7 @@
 
   function showLogin(message) {
     stopPolling();
+    stopEventStream();
     state.navToken += 1;
     closeActiveModal();
     resetSessionState();
@@ -791,6 +796,7 @@
     if (state.mustChange) toast('当前仍在使用初始密码，建议尽快在「设置」中修改', 'warn');
     ensureHash();
     await navigate(currentRoute());
+    startEventStream();
   }
 
   function renderHeader() {
@@ -890,7 +896,8 @@
 
   function startPolling(intervalMs) {
     stopPolling();
-    if (!intervalMs || !state.autoRefresh) {
+    // SSE 已连接时不需要轮询；断线后自动回退到这里。
+    if (!intervalMs || !state.autoRefresh || state.sseConnected) {
       updateAutoRefreshUI();
       return;
     }
@@ -909,6 +916,75 @@
       window.clearInterval(state.pollTimer);
       state.pollTimer = null;
     }
+  }
+
+  // ---------- SSE 实时状态 ----------
+  function startEventStream() {
+    if (!state.me || !window.EventSource) return;
+    stopEventStream();
+    const es = new EventSource(API_BASE + '/events');
+    state.eventSource = es;
+
+    es.addEventListener('ready', () => {
+      if (state.eventSource !== es) return;
+      state.sseConnected = true;
+      setOnline(true);
+      stopPolling();
+      updateAutoRefreshUI();
+      scheduleSSERefresh(0);
+    });
+    es.addEventListener('update', () => {
+      if (state.eventSource !== es) return;
+      setOnline(true);
+      scheduleSSERefresh(150);
+    });
+    es.addEventListener('expired', () => {
+      if (state.eventSource !== es) return;
+      showLogin('会话已过期，请重新登录');
+    });
+    es.onerror = () => {
+      if (state.eventSource !== es) return;
+      state.sseConnected = false;
+      stopEventStream();
+      const view = VIEWS[state.route];
+      if (state.me && state.autoRefresh && view && view.pollMs) startPolling(view.pollMs);
+      scheduleSSEReconnect();
+    };
+  }
+
+  function stopEventStream() {
+    state.sseConnected = false;
+    if (state.sseRefreshTimer) {
+      window.clearTimeout(state.sseRefreshTimer);
+      state.sseRefreshTimer = null;
+    }
+    if (state.sseRetryTimer) {
+      window.clearTimeout(state.sseRetryTimer);
+      state.sseRetryTimer = null;
+    }
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+    updateAutoRefreshUI();
+  }
+
+  function scheduleSSEReconnect() {
+    if (state.sseRetryTimer || !state.me) return;
+    state.sseRetryTimer = window.setTimeout(() => {
+      state.sseRetryTimer = null;
+      if (state.me && !state.eventSource) startEventStream();
+    }, 5000);
+  }
+
+  function scheduleSSERefresh(delay) {
+    if (state.sseRefreshTimer) return;
+    state.sseRefreshTimer = window.setTimeout(() => {
+      state.sseRefreshTimer = null;
+      if (!state.me) return;
+      refreshCurrentView();
+      refreshNavCount();
+    }, delay);
   }
 
   // 轮询刷新：静默请求，失败只标记「服务端不可达」，不反复弹 toast
@@ -1684,6 +1760,14 @@
       autocomplete: 'off',
       spellcheck: 'false'
     });
+    const rulePath = el('input', {
+      class: 'input',
+      type: 'text',
+      id: 'rule-path',
+      placeholder: '/api',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    });
     const enabled = el('input', { class: 'checkbox', type: 'checkbox', id: 'rule-enabled' });
     enabled.checked = true;
 
@@ -1695,12 +1779,18 @@
       el('span', { class: 'field-label', text: '域名' }),
       domain,
       el('span', { class: 'field-hint', text: '把域名解析到公网主机后即可通过该域名访问' }));
+    const pathField = el('div', { class: 'field' },
+      el('span', { class: 'field-label', text: '路径（可选）' }),
+      rulePath,
+      el('span', { class: 'field-hint', text: '按路径前缀分流，如 /api；留空匹配整个域名' }));
     domainField.hidden = true;
+    pathField.hidden = true;
 
     const syncProto = () => {
       const isTcp = proto.value === 'tcp';
       portField.hidden = !isTcp;
       domainField.hidden = isTcp;
+      pathField.hidden = isTcp;
     };
     proto.addEventListener('change', syncProto);
     syncProto();
@@ -1717,7 +1807,8 @@
           localAddr,
           el('span', { class: 'field-hint', text: 'Agent 所在主机上的地址，如 127.0.0.1:8080' })),
         portField,
-        domainField),
+        domainField,
+        pathField),
       el('label', { class: 'field field-inline' },
         enabled,
         el('span', { class: 'field-label', text: '创建后立即启用' })),
@@ -1725,7 +1816,7 @@
 
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      createRule({ device, name, proto, localAddr, port, portHint, domain, enabled, submit }).catch(() => {});
+      createRule({ device, name, proto, localAddr, port, portHint, domain, path: rulePath, enabled, submit }).catch(() => {});
     });
 
     return {
@@ -1737,6 +1828,7 @@
       port: port,
       portHint: portHint,
       domain: domain,
+      path: rulePath,
       enabled: enabled,
       submit: submit
     };
@@ -1788,6 +1880,7 @@
       }
       payload.remote_port = 0;
       payload.domain = domainValue;
+      payload.path = ctl.path.value.trim();
     }
 
     ctl.submit.disabled = true;
@@ -1797,6 +1890,7 @@
       ctl.name.value = '';
       ctl.port.value = '';
       ctl.domain.value = '';
+      ctl.path.value = '';
       setHint(ctl.portHint, '需在设置中的端口段内，且未被占用', null);
       await afterDataChange();
     } catch (error) {
@@ -1952,6 +2046,13 @@
       badge(meta.label, meta.tone),
       rule.state === 'error' && rule.error
         ? el('span', { class: 'small text-danger', text: rule.error, title: rule.error })
+        : null,
+      rule.healthy === false
+        ? el('span', {
+          class: 'small text-danger',
+          text: '本地服务不可达',
+          title: rule.health_error || 'Agent 最近一次探测失败'
+        })
         : null);
   }
 
@@ -1962,7 +2063,7 @@
   }
 
   function renderRulePublicCell(rule) {
-    const mainText = rule.public_addr || rule.domain || '—';
+    const mainText = (rule.domain || rule.public_addr || '—') + (rule.path || '');
     return el('div', { class: 'stack-tight' },
       el('span', { class: 'mono small', text: mainText, title: mainText }),
       rule.domain && rule.public_addr
@@ -1984,7 +2085,7 @@
   function ruleSignature(rules) {
     const devices = state.allDevices.map((d) => [d.id, d.status, d.name]);
     return JSON.stringify([state.ruleDeviceFilter, devices, rules.map((r) => [r.id, r.name, r.proto,
-      r.local_addr, r.remote_port, r.domain, r.enabled, r.state, r.error, r.device_id, r.device_name, r.public_addr])]);
+      r.local_addr, r.remote_port, r.domain, r.path, r.enabled, r.state, r.error, r.healthy, r.health_error, r.device_id, r.device_name, r.public_addr])]);
   }
 
   function updateRuleLiveCells() {
@@ -2047,6 +2148,12 @@
     ];
     if (rule.proto === 'http') {
       fields.push({ name: 'domain', label: '域名', value: rule.domain || '' });
+      fields.push({
+        name: 'path',
+        label: '路径（可选）',
+        value: rule.path || '',
+        hint: '按路径前缀分流，如 /api；留空匹配整个域名'
+      });
     } else {
       fields.push({
         name: 'remote_port',
@@ -2083,6 +2190,7 @@
     };
     if (rule.proto === 'http') payload.domain = values.domain;
     else payload.remote_port = Number(values.remote_port);
+    if (rule.proto === 'http') payload.path = values.path;
 
     await apiRequest('/rules/' + encodeURIComponent(rule.id), { method: 'PATCH', body: payload });
     toast('映射已更新', 'success');

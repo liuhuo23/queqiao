@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -306,6 +307,13 @@ func (s *Server) ruleView(r store.Rule, names map[string]string) web.RuleView {
 		publicAddr = r.Domain
 	}
 	in, out, cur, total := s.tunnels.ruleStats(r.ID)
+	var healthy *bool
+	healthErr := ""
+	if h, ok := s.tunnels.ruleHealth(r.ID); ok && h.Known {
+		v := h.Healthy
+		healthy = &v
+		healthErr = h.Error
+	}
 	return web.RuleView{
 		Rule:         r,
 		DeviceName:   names[r.DeviceID],
@@ -316,6 +324,8 @@ func (s *Server) ruleView(r store.Rule, names map[string]string) web.RuleView {
 		BytesOut:     out,
 		ConnsCurrent: cur,
 		ConnsTotal:   total,
+		Healthy:      healthy,
+		HealthError:  healthErr,
 	}
 }
 
@@ -367,10 +377,15 @@ func (s *Server) CreateRule(in web.RuleInput, actor, ip string) (*web.RuleView, 
 		if domain == "" {
 			return nil, web.NewErr(http.StatusBadRequest, "invalid_domain", "HTTP 映射需要填写域名")
 		}
-		if s.store.DomainInUse(domain, "") {
-			return nil, web.NewErr(http.StatusConflict, "domain_taken", "域名已被其他映射占用")
+		rulePath, err := normalizePath(in.Path)
+		if err != nil {
+			return nil, web.NewErr(http.StatusBadRequest, "invalid_path", "%v", err)
+		}
+		if s.store.DomainPathInUse(domain, rulePath, "") {
+			return nil, web.NewErr(http.StatusConflict, "domain_taken", "该域名和路径已被其他映射占用")
 		}
 		r.Domain = domain
+		r.Path = rulePath
 	default:
 		return nil, web.NewErr(http.StatusBadRequest, "invalid_proto", "协议只支持 tcp 或 http")
 	}
@@ -437,10 +452,22 @@ func (s *Server) UpdateRule(id string, in web.RulePatch, actor, ip string) (*web
 		if domain == "" {
 			return nil, web.NewErr(http.StatusBadRequest, "invalid_domain", "域名不能为空")
 		}
-		if !strings.EqualFold(domain, rule.Domain) && s.store.DomainInUse(domain, id) {
-			return nil, web.NewErr(http.StatusConflict, "domain_taken", "域名已被其他映射占用")
-		}
 		candidate.Domain = domain
+	}
+	if in.Path != nil {
+		if candidate.Proto != store.ProtoHTTP {
+			return nil, web.NewErr(http.StatusBadRequest, "invalid_request", "TCP 映射不支持路径")
+		}
+		rulePath, err := normalizePath(*in.Path)
+		if err != nil {
+			return nil, web.NewErr(http.StatusBadRequest, "invalid_path", "%v", err)
+		}
+		candidate.Path = rulePath
+	}
+	if candidate.Proto == store.ProtoHTTP &&
+		(!strings.EqualFold(candidate.Domain, rule.Domain) || candidate.Path != rule.Path) &&
+		s.store.DomainPathInUse(candidate.Domain, candidate.Path, id) {
+		return nil, web.NewErr(http.StatusConflict, "domain_taken", "该域名和路径已被其他映射占用")
 	}
 
 	updated, err := s.store.UpdateRule(id, func(r *store.Rule) error {
@@ -449,6 +476,7 @@ func (s *Server) UpdateRule(id string, in web.RulePatch, actor, ip string) (*web
 		r.Enabled = candidate.Enabled
 		r.RemotePort = candidate.RemotePort
 		r.Domain = candidate.Domain
+		r.Path = candidate.Path
 		return nil
 	})
 	if err != nil {
@@ -457,6 +485,7 @@ func (s *Server) UpdateRule(id string, in web.RulePatch, actor, ip string) (*web
 	s.store.BumpConfigRevision()
 	s.pushConfig(updated.DeviceID)
 	s.tunnels.reconcileAll()
+	s.tunnels.clearRuleHealth(updated.ID)
 	s.audit(actor, "rule.update", id, fmt.Sprintf("%s %s", updated.Proto, updated.LocalAddr), ip, "info")
 	names := map[string]string{}
 	if dev, ok := s.store.GetDevice(updated.DeviceID); ok {
@@ -522,6 +551,7 @@ func (s *Server) rulesForDevice(deviceID string) []protocol.RuleSpec {
 			LocalAddr:  r.LocalAddr,
 			RemotePort: r.RemotePort,
 			Domain:     r.Domain,
+			Path:       r.Path,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -663,7 +693,46 @@ func (s *Server) Metrics() string {
 	fmt.Fprintf(&b, "# HELP queqiao_bytes_in_total 公网到本地累计字节\n# TYPE queqiao_bytes_in_total counter\nqueqiao_bytes_in_total %d\n", s.stats.bytesIn.Load())
 	fmt.Fprintf(&b, "# HELP queqiao_bytes_out_total 本地到公网累计字节\n# TYPE queqiao_bytes_out_total counter\nqueqiao_bytes_out_total %d\n", s.stats.bytesOut.Load())
 	fmt.Fprintf(&b, "# HELP queqiao_auth_failures_total 认证失败次数\n# TYPE queqiao_auth_failures_total counter\nqueqiao_auth_failures_total %d\n", s.stats.authFailures.Load())
+
+	b.WriteString("# HELP queqiao_device_online 设备在线状态（1=在线）\n# TYPE queqiao_device_online gauge\n")
+	for _, d := range devices {
+		onlineValue := 0
+		if _, ok := online[d.ID]; ok {
+			onlineValue = 1
+		}
+		fmt.Fprintf(&b, "queqiao_device_online{device=\"%s\",name=\"%s\"} %d\n",
+			metricLabelValue(d.ID), metricLabelValue(d.Name), onlineValue)
+	}
+
+	b.WriteString("# HELP queqiao_rule_bytes_in_total 每条映射公网到本地累计字节\n# TYPE queqiao_rule_bytes_in_total counter\n")
+	for _, r := range rules {
+		in, out, cur, total := s.tunnels.ruleStats(r.ID)
+		labels := fmt.Sprintf("rule=\"%s\",device=\"%s\",proto=\"%s\"",
+			metricLabelValue(r.ID), metricLabelValue(r.DeviceID), metricLabelValue(r.Proto))
+		fmt.Fprintf(&b, "queqiao_rule_bytes_in_total{%s} %d\n", labels, in)
+		fmt.Fprintf(&b, "queqiao_rule_bytes_out_total{%s} %d\n", labels, out)
+		fmt.Fprintf(&b, "queqiao_rule_conns_current{%s} %d\n", labels, cur)
+		fmt.Fprintf(&b, "queqiao_rule_conns_total{%s} %d\n", labels, total)
+	}
+	b.WriteString("# HELP queqiao_rule_healthy 映射本地服务可达性（1=可达，0=不可达）\n# TYPE queqiao_rule_healthy gauge\n")
+	for _, r := range rules {
+		if h, ok := s.tunnels.ruleHealth(r.ID); ok && h.Known {
+			healthy := 0
+			if h.Healthy {
+				healthy = 1
+			}
+			fmt.Fprintf(&b, "queqiao_rule_healthy{rule=\"%s\",device=\"%s\"} %d\n",
+				metricLabelValue(r.ID), metricLabelValue(r.DeviceID), healthy)
+		}
+	}
 	return b.String()
+}
+
+// metricLabelValue 转义 Prometheus 标签值。
+func metricLabelValue(v string) string {
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	v = strings.ReplaceAll(v, "\n", `\n`)
+	return strings.ReplaceAll(v, `"`, `\"`)
 }
 
 // ---------------- 管理员 ----------------
@@ -756,6 +825,24 @@ func validateListenAddr(addr string) error {
 		return fmt.Errorf("监听端口非法")
 	}
 	return nil
+}
+
+func normalizePath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("路径必须以 / 开头")
+	}
+	if strings.ContainsAny(p, "?# \t") {
+		return "", fmt.Errorf("路径不能包含查询串、片段或空白")
+	}
+	clean := path.Clean(p)
+	if clean == "." || clean == "/" {
+		return "", nil
+	}
+	return clean, nil
 }
 
 func normalizeDomain(domain string) string {

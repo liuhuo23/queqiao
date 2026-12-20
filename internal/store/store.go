@@ -330,7 +330,8 @@ func (s *Store) AddRule(r *Rule) (*Rule, error) {
 		if r.Proto == ProtoTCP && existing.Proto == ProtoTCP && existing.RemotePort == r.RemotePort && r.RemotePort != 0 {
 			return nil, ErrConflict
 		}
-		if r.Proto == ProtoHTTP && existing.Proto == ProtoHTTP && equalFold(existing.Domain, r.Domain) && r.Domain != "" {
+		if r.Proto == ProtoHTTP && existing.Proto == ProtoHTTP &&
+			equalFold(existing.Domain, r.Domain) && existing.Path == r.Path && r.Domain != "" {
 			return nil, ErrConflict
 		}
 	}
@@ -401,12 +402,12 @@ func (s *Store) PortInUse(port int, excludeRuleID string) bool {
 	return false
 }
 
-// DomainInUse 判断域名是否已被其它 HTTP 规则占用（大小写不敏感）。
-func (s *Store) DomainInUse(domain, excludeRuleID string) bool {
+// DomainPathInUse 判断域名 + 路径是否已被其它 HTTP 规则占用（域名大小写不敏感）。
+func (s *Store) DomainPathInUse(domain, path, excludeRuleID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, r := range s.d.Rules {
-		if r.Proto == ProtoHTTP && equalFold(r.Domain, domain) && r.ID != excludeRuleID {
+		if r.Proto == ProtoHTTP && equalFold(r.Domain, domain) && r.Path == path && r.ID != excludeRuleID {
 			return true
 		}
 	}

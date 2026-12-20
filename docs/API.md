@@ -141,6 +141,7 @@ Rule 对象：
   "local_addr": "127.0.0.1:8080",
   "remote_port": 39001,            // tcp 必填；http 为 0
   "domain": "",                    // http 必填；tcp 为空
+  "path": "",                      // http 可选；按路径前缀分流，空=整个域名
   "enabled": true,
   "created_at": "...", "updated_at": "...",
   "state": "active",               // active | device_offline | disabled | error
@@ -148,7 +149,9 @@ Rule 对象：
   "public_addr": "YOUR_SERVER_IP:39001",  // tcp=host:port；http=域名（不含 scheme）
   "bytes_in": 0,                   // 公网 -> 本地 的累计字节
   "bytes_out": 0,                  // 本地 -> 公网 的累计字节
-  "conns_current": 0, "conns_total": 0
+  "conns_current": 0, "conns_total": 0,
+  "healthy": true,                 // Agent 最近一次本地 TCP 探测结果；未知时省略
+  "health_error": ""               // healthy=false 时的原因
 }
 ```
 
@@ -166,17 +169,19 @@ Rule 对象：
   "local_addr":"127.0.0.1:8080",
   "remote_port":39001,
   "domain":"",
+  "path":"/api",
   "enabled":true
 }
 响应 201 Rule
 校验：设备存在；local_addr 合法（host:port，port 1-65535）；tcp 端口在 port_range 内且未占用（服务端监听预检）；
-      remote_port / domain 全局唯一；每设备规则数 <= 50。
-错误：409 port_in_use / domain_taken / rule_limit；400 invalid_local_addr
+      remote_port 全局唯一；HTTP 的 domain + path 组合唯一；每设备规则数 <= 50。
+      path 必须为空或以 / 开头，匹配时按最长前缀优先。
+错误：409 port_in_use / domain_taken / rule_limit；400 invalid_local_addr / invalid_domain / invalid_path
 ```
 
 ### PATCH /api/v1/rules/{id}
 ```json
-请求 { 任意字段：name, local_addr, remote_port, domain, enabled }
+请求 { 任意字段：name, local_addr, remote_port, domain, path, enabled }
 响应 Rule   // 立即 reconcile：关闭旧监听、创建新监听、推送 config
 ```
 
@@ -227,6 +232,18 @@ max_devices 1-10000；max_rules_per_device 1-1000；admin_session_ttl_sec 300-60
 
 ## 7. 系统
 
+### GET /api/v1/events   （需登录，SSE）
+```text
+Content-Type: text/event-stream
+
+event: ready
+data: {}
+
+event: update
+data: {}
+```
+服务端每 25s 发送注释心跳 `: ping`，同时续期管理员会话；会话失效时发送 `event: expired` 后关闭。
+
 ### GET /api/v1/health   （无需登录）
 ```json
 {"ok":true,"version":"0.1.0","time":"2026-10-22T00:00:00+08:00"}
@@ -242,6 +259,12 @@ queqiao_conns_current 4
 queqiao_bytes_in_total 1234567
 queqiao_bytes_out_total 7654321
 queqiao_auth_failures_total 3
+queqiao_device_online{device="dev_...",name="macbook-pro"} 1
+queqiao_rule_bytes_in_total{rule="rule_...",device="dev_...",proto="http"} 1234
+queqiao_rule_bytes_out_total{rule="rule_...",device="dev_...",proto="http"} 5678
+queqiao_rule_conns_current{rule="rule_...",device="dev_...",proto="http"} 1
+queqiao_rule_conns_total{rule="rule_...",device="dev_...",proto="http"} 42
+queqiao_rule_healthy{rule="rule_...",device="dev_..."} 1
 ```
 
 ---
@@ -251,7 +274,8 @@ queqiao_auth_failures_total 3
 - 启动：GET /api/v1/me → 200 进入主界面；401 显示登录页。
 - 所有 fetch 统一封装：非 2xx 弹出错误对象 message；401 跳登录。
 - 非 GET 自动加 X-Queqiao-CSRF。
-- 轮询：overview/devices/rules 每 4s；日志页每 8s。
+- 实时状态：登录后连接 `GET /api/v1/events`（SSE）。服务端在设备/规则/设置/流量/健康状态变化时推送 `event: update`；
+  前端收到后刷新当前视图。SSE 断线时回退到轮询：overview/devices/rules 每 4s；日志页每 8s。
 - 页面：登录 / 概览 / 设备 / 映射 / 日志 / 设置，顶部导航 + 内容区，纯原生 JS（无框架、无构建）。
 - 颜色：跟随 prefers-color-scheme；主色 #2563eb；危险操作红色确认。
 - 状态徽标：pending=黄色、active=绿色、blocked=红色、offline=灰色。
