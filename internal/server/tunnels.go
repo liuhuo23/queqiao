@@ -166,10 +166,16 @@ func (t *tunnelManager) reconcileAll() {
 		t.srv.log.Info("公网端口已监听", "rule_id", id, "port", r.RemotePort, "device_id", r.DeviceID)
 	}
 
-	// 清理已删除规则的历史错误。
+	// 清理已删除规则的历史错误与健康状态。
 	t.errs.Range(func(k, _ any) bool {
 		if !existing[k.(string)] {
 			t.errs.Delete(k)
+		}
+		return true
+	})
+	t.health.Range(func(k, _ any) bool {
+		if !existing[k.(string)] {
+			t.health.Delete(k)
 		}
 		return true
 	})
