@@ -76,7 +76,6 @@ internal/web 只通过 `Backend` 接口访问运行时，不依赖 internal/serv
 
 | ID | 任务 | 写入范围 | 依赖 | 验收 |
 |----|------|----------|------|------|
-| M3-1b | 管理台日志分页 | internal/web + static | T5 | 日志页可翻页/按时间加载，避免一次拉取上限 |
 | M3-2 | TLS 自动证书（Let's Encrypt / DNS-01） | internal/tlsutil, cmd/queqiaod | T7 | 域名证书自动续期；Agent 可用 -ca 标准校验 |
 | M3-3 | 多管理员 + RBAC（只读/运维/超管） | store, web, server | T5 | 只读账号无法改配置；审计记录操作人 |
 
@@ -85,6 +84,7 @@ internal/web 只通过 `Backend` 接口访问运行时，不依赖 internal/serv
 | ID | 任务 | 写入范围 | 验收 |
 |----|------|----------|------|
 | M3-1a | 管理台搜索与批量操作（设备/映射） | internal/web, internal/web/static, internal/server/backend.go, internal/store | e2e 覆盖搜索/批量启停/批量删除/批量解封；浏览器实测搜索、全选、批量操作 |
+| M3-1b | 管理台日志分页 | internal/web, internal/server, internal/store | 审计按文件游标分页、Agent 事件按环形缓冲分页；e2e 覆盖分页游标 |
 
 ### 后续（M4）
 

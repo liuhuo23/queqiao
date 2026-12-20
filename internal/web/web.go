@@ -193,7 +193,7 @@ type Backend interface {
 
 	GetSettings() store.Settings
 	UpdateSettings(in SettingsPatch, actor, ip string) (store.Settings, error)
-	Logs(kind string, limit int) []LogEntry
+	Logs(kind string, before time.Time, limit int) ([]LogEntry, bool)
 	Metrics() string
 	SubscribeEvents(ctx context.Context) <-chan struct{}
 

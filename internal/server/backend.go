@@ -834,11 +834,11 @@ func (s *Server) UpdateSettings(in web.SettingsPatch, actor, ip string) (store.S
 // ---------------- 日志 / 指标 ----------------
 
 // Logs 返回审计或 Agent 事件日志。
-func (s *Server) Logs(kind string, limit int) []web.LogEntry {
+func (s *Server) Logs(kind string, before time.Time, limit int) ([]web.LogEntry, bool) {
 	if kind == "agent" {
-		return s.events.recent(limit)
+		return s.events.page(before, limit)
 	}
-	entries := s.store.RecentAudit(limit)
+	entries, hasMore := s.store.AuditPage(before, limit)
 	out := make([]web.LogEntry, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, web.LogEntry{
@@ -846,7 +846,7 @@ func (s *Server) Logs(kind string, limit int) []web.LogEntry {
 			Action: e.Action, Target: e.Target, Detail: e.Detail, IP: e.IP,
 		})
 	}
-	return out
+	return out, hasMore
 }
 
 // Metrics 返回 Prometheus 文本格式指标。

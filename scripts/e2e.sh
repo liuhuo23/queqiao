@@ -328,6 +328,30 @@ echo "==> 校验审计日志"
 AUDIT=$(curl -sf -b "$WORK/cookies.txt" "http://$WEB/api/v1/logs?kind=audit&limit=20")
 echo "$AUDIT" | grep -q "device.approve" || fail "审计日志缺少 device.approve"
 
+echo "==> M3: 日志分页"
+curl -sf -b "$WORK/cookies.txt" --get "http://$WEB/api/v1/logs" \
+  --data-urlencode "kind=audit" --data-urlencode "limit=2" > "$WORK/log-page1.json" || fail "日志第一页失败"
+python3 -c 'import sys,json;d=json.load(open(sys.argv[1]));assert d["has_more"] and len(d["logs"])==2 and d["next_before"],d' "$WORK/log-page1.json" || fail "日志第一页分页字段不正确"
+NEXT_BEFORE=$(python3 -c 'import sys,json;print(json.load(open(sys.argv[1]))["next_before"])' "$WORK/log-page1.json")
+curl -sf -b "$WORK/cookies.txt" --get "http://$WEB/api/v1/logs" \
+  --data-urlencode "kind=audit" --data-urlencode "limit=2" --data-urlencode "before=$NEXT_BEFORE" > "$WORK/log-page2.json" || fail "日志第二页失败"
+python3 - "$WORK/log-page1.json" "$WORK/log-page2.json" <<'PY' || fail "日志分页游标不正确"
+import json, sys
+from datetime import datetime
+
+def parse(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+p1 = json.load(open(sys.argv[1]))
+p2 = json.load(open(sys.argv[2]))
+assert len(p2["logs"]) == 2, p2
+assert all(parse(a["at"]) < parse(p1["next_before"]) for a in p2["logs"]), (p1, p2)
+assert p1["logs"][-1] != p2["logs"][0], (p1, p2)
+PY
+curl -sf -b "$WORK/cookies.txt" --get "http://$WEB/api/v1/logs" \
+  --data-urlencode "kind=audit" --data-urlencode "limit=1000" > "$WORK/log-all.json" || fail "日志全量失败"
+python3 -c 'import sys,json;d=json.load(open(sys.argv[1]));assert not d["has_more"],d' "$WORK/log-all.json" || fail "审计总量应在一页内"
+
 echo "==> M3: 批量设备解封"
 curl -sf -b "$WORK/cookies.txt" -X POST "http://$WEB/api/v1/devices/batch" \
   -H "X-Queqiao-CSRF: $CSRF" -H 'Content-Type: application/json' \

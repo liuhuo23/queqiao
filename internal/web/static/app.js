@@ -19,7 +19,7 @@
   const DEFAULT_ROUTE = 'overview';
   const NAV_LABELS = { overview: '概览', devices: '设备', rules: '映射', logs: '日志', settings: '设置' };
   const POLL_MS = { overview: 4000, devices: 4000, rules: 4000, logs: 8000 };
-  const LOG_LIMIT = 200;
+  const LOG_PAGE_SIZE = 200;
 
   const DEVICE_STATUS = {
     pending: { label: '待审批', tone: 'warn' },
@@ -237,6 +237,10 @@
     ruleSelected: new Set(),
     logs: [],
     logKind: 'audit',
+    logsHasMore: false,
+    logsNextBefore: '',
+    logsOlderLoaded: false,
+    logsLoadingMore: false,
     settings: null,
     refs: {},               // 当前页面需要保留的 DOM 引用（列表容器、筛选控件等）
     autoRefresh: true,      // 自动刷新开关（顶栏可切换，持久化到 localStorage）
@@ -2592,8 +2596,16 @@
   };
 
   function mountLogs(page) {
+    state.logs = [];
+    state.logsHasMore = false;
+    state.logsNextBefore = '';
+    state.logsOlderLoaded = false;
+    state.signatures.logs = '';
     const listHost = el('div', { class: 'table-host' }, pageLoading('加载日志…'));
     const countLabel = el('span', { class: 'small muted' });
+    const loadMore = el('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: '加载更多' });
+    loadMore.addEventListener('click', () => loadMoreLogs(loadMore));
+    const moreHost = el('div', { class: 'log-more', hidden: true }, loadMore);
     const tabs = el('div', { class: 'segmented', role: 'group', 'aria-label': '日志类型' });
     ['audit', 'agent'].forEach((kind) => {
       const button = el('button', {
@@ -2604,6 +2616,11 @@
       button.addEventListener('click', () => {
         if (state.logKind === kind) return;
         state.logKind = kind;
+        state.logs = [];
+        state.logsHasMore = false;
+        state.logsNextBefore = '';
+        state.logsOlderLoaded = false;
+        state.signatures.logs = '';
         Array.prototype.forEach.call(tabs.children, (child) => {
           child.setAttribute('aria-pressed', String(child === button));
         });
@@ -2616,16 +2633,40 @@
     page.replaceChildren(
       pageHead('日志', '审计日志记录管理员操作；Agent 事件包含客户端上送与服务端连接事件。'),
       el('div', { class: 'toolbar' }, tabs, el('span', { class: 'toolbar-spacer' }), countLabel),
-      el('section', { class: 'card' }, el('div', { class: 'card-body card-body-flush' }, listHost)));
-    state.refs.logs = { listHost: listHost, countLabel: countLabel };
+      el('section', { class: 'card' }, el('div', { class: 'card-body card-body-flush' }, listHost, moreHost)));
+    state.refs.logs = { listHost: listHost, countLabel: countLabel, moreHost: moreHost, loadMore: loadMore };
+  }
+
+  function normalizeLogs(raw) {
+    const logs = raw && Array.isArray(raw) ? raw.slice() : [];
+    // 契约要求倒序；服务端已是倒序时这里是无操作
+    logs.sort((left, right) => timeValue(right.at) - timeValue(left.at));
+    return logs;
+  }
+
+  function logKey(log) {
+    return [log.at, log.level, log.action, log.target, log.detail, log.msg, log.actor, log.ip].join('\u0000');
+  }
+
+  function mergeLogs(base, incoming) {
+    const map = new Map();
+    for (const log of base || []) map.set(logKey(log), log);
+    for (const log of incoming || []) map.set(logKey(log), log);
+    const merged = Array.from(map.values());
+    merged.sort((left, right) => timeValue(right.at) - timeValue(left.at));
+    return merged;
   }
 
   async function loadLogs(silent) {
-    const data = await apiRequest('/logs?kind=' + encodeURIComponent(state.logKind) + '&limit=' + LOG_LIMIT, { silent: silent });
-    const logs = data && Array.isArray(data.logs) ? data.logs.slice() : [];
-    // 契约要求倒序；服务端已是倒序时这里是无操作
-    logs.sort((left, right) => timeValue(right.at) - timeValue(left.at));
-    state.logs = logs.slice(0, LOG_LIMIT);
+    const data = await apiRequest('/logs?kind=' + encodeURIComponent(state.logKind) + '&limit=' + LOG_PAGE_SIZE, { silent: silent });
+    const fresh = normalizeLogs(data && data.logs);
+    if (state.logsOlderLoaded) {
+      state.logs = mergeLogs(state.logs, fresh);
+    } else {
+      state.logs = fresh;
+      state.logsHasMore = !!(data && data.has_more);
+      state.logsNextBefore = (data && data.next_before) || '';
+    }
     if (state.route !== 'logs') return;
     const signature = state.logKind + '|' + JSON.stringify(state.logs);
     if (state.signatures.logs === signature) return;
@@ -2633,10 +2674,44 @@
     renderLogsTable();
   }
 
+  async function loadMoreLogs(button) {
+    if (state.logsLoadingMore || !state.logsHasMore) return;
+    const before = state.logsNextBefore;
+    if (!before) {
+      state.logsHasMore = false;
+      renderLogsTable();
+      return;
+    }
+    state.logsLoadingMore = true;
+    button.disabled = true;
+    button.textContent = '加载中…';
+    try {
+      const data = await apiRequest('/logs?kind=' + encodeURIComponent(state.logKind) +
+        '&limit=' + LOG_PAGE_SIZE + '&before=' + encodeURIComponent(before));
+      const older = normalizeLogs(data && data.logs);
+      state.logs = mergeLogs(state.logs, older);
+      state.logsHasMore = !!(data && data.has_more) && older.length > 0;
+      state.logsNextBefore = (data && data.next_before) || '';
+      if (!state.logsNextBefore) state.logsHasMore = false;
+      state.logsOlderLoaded = true;
+      state.signatures.logs = '';
+      if (state.route === 'logs') renderLogsTable();
+    } finally {
+      state.logsLoadingMore = false;
+      if (button.isConnected) {
+        button.disabled = false;
+        button.textContent = '加载更多';
+      }
+    }
+  }
+
   function renderLogsTable() {
     const refs = state.refs.logs;
     if (!refs || state.route !== 'logs') return;
-    refs.countLabel.textContent = state.logs.length ? '最近 ' + state.logs.length + ' 条（最多 ' + LOG_LIMIT + ' 条）' : '';
+    refs.countLabel.textContent = state.logs.length
+      ? '已加载 ' + state.logs.length + ' 条' + (state.logsHasMore ? '（还有更早）' : '（已全部加载）')
+      : '';
+    refs.moreHost.hidden = !state.logsHasMore;
     if (!state.logs.length) {
       refs.listHost.replaceChildren(state.logKind === 'audit'
         ? emptyState('暂无审计日志', '管理员登录、审批设备、修改映射与设置等操作会记录在这里。')

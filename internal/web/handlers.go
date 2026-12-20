@@ -470,7 +470,29 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if kind == "" {
 		kind = "audit"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"logs": s.be.Logs(kind, limit)})
+	if kind != "audit" && kind != "agent" {
+		writeErr(w, NewErr(http.StatusBadRequest, "invalid_kind", "kind 只支持 audit 或 agent"))
+		return
+	}
+	var before time.Time
+	if v := strings.TrimSpace(r.URL.Query().Get("before")); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			writeErr(w, NewErr(http.StatusBadRequest, "invalid_before", "before 必须是 RFC3339 时间"))
+			return
+		}
+		before = t
+	}
+	logs, hasMore := s.be.Logs(kind, before, limit)
+	nextBefore := ""
+	if len(logs) > 0 {
+		nextBefore = logs[len(logs)-1].At.Format(time.RFC3339Nano)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logs":        logs,
+		"has_more":    hasMore,
+		"next_before": nextBefore,
+	})
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {

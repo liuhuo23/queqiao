@@ -33,15 +33,22 @@ func (e *eventRing) add(entry web.LogEntry) {
 	e.mu.Unlock()
 }
 
-func (e *eventRing) recent(n int) []web.LogEntry {
+func (e *eventRing) page(before time.Time, n int) ([]web.LogEntry, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if n <= 0 || n > len(e.buf) {
+	if n <= 0 {
 		n = len(e.buf)
 	}
 	out := make([]web.LogEntry, 0, n)
-	for i := len(e.buf) - 1; i >= len(e.buf)-n; i-- {
-		out = append(out, e.buf[i])
+	for i := len(e.buf) - 1; i >= 0; i-- {
+		entry := e.buf[i]
+		if !before.IsZero() && !entry.At.Before(before) {
+			continue
+		}
+		if len(out) == n {
+			return out, true
+		}
+		out = append(out, entry)
 	}
-	return out
+	return out, false
 }

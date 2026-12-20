@@ -227,13 +227,19 @@ Rule 对象：
 
 ## 5. 日志
 
-### GET /api/v1/logs?kind=audit|agent&limit=200
+### GET /api/v1/logs?kind=audit|agent&limit=200&before=2026-10-22T00:00:00Z
 ```json
-{"logs":[{"at":"2026-10-22T00:01:00+08:00","level":"info","actor":"admin",
-          "action":"device.approve","target":"dev_...","detail":"macbook-pro","ip":"1.2.3.4"}]}
+{
+  "logs":[{"at":"2026-10-22T00:01:00+08:00","level":"info","actor":"admin",
+           "action":"device.approve","target":"dev_...","detail":"macbook-pro","ip":"1.2.3.4"}],
+  "has_more": true,
+  "next_before": "2026-10-21T23:59:00+08:00"
+}
 ```
-- audit：管理员动作（登录、审批、改规则、改设置……），来自 audit.jsonl
-- agent：Agent 上送事件 + 服务端连接事件（内存环形缓冲，最多 1000 条）
+- `before` 可选，RFC3339 时间；只返回严格早于该时间的日志，用于向更早翻页。
+- `next_before` 是本页最旧一条的时间，下次请求原样传回 `before`；`has_more=false` 表示已到最早。
+- audit：管理员动作（登录、审批、改规则、改设置……），按需从 audit.jsonl 反向读取，可访问完整历史。
+- agent：Agent 上送事件 + 服务端连接事件（内存环形缓冲，最多 1000 条）。
 
 ---
 

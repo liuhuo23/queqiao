@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -665,6 +666,40 @@ func (s *Store) RecentAudit(n int) []AuditEntry {
 		out = append(out, s.ring[i])
 	}
 	return out
+}
+
+// AuditPage 从 audit.jsonl 反向读取一页审计：只返回 before 之前（严格早于）的条目，新的在前。
+// hasMore 表示还有更早的条目可以继续加载。
+func (s *Store) AuditPage(before time.Time, limit int) ([]AuditEntry, bool) {
+	if limit <= 0 {
+		limit = 200
+	}
+	b, err := os.ReadFile(s.audit)
+	if err != nil {
+		return nil, false
+	}
+	lines := bytes.Split(b, []byte("\n"))
+	out := make([]AuditEntry, 0, limit)
+	hasMore := false
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := bytes.TrimSpace(lines[i])
+		if len(line) == 0 {
+			continue
+		}
+		var e AuditEntry
+		if err := json.Unmarshal(line, &e); err != nil {
+			continue
+		}
+		if !before.IsZero() && !e.At.Before(before) {
+			continue
+		}
+		if len(out) == limit {
+			hasMore = true
+			break
+		}
+		out = append(out, e)
+	}
+	return out, hasMore
 }
 
 func (s *Store) loadAuditTail() {

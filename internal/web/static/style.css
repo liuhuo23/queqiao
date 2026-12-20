@@ -1527,6 +1527,16 @@ select.input option {
   overflow-wrap: anywhere;
 }
 
+.log-more {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+
+.log-more[hidden] {
+  display: none;
+}
+
 @media (max-width: 760px) {
   .log-detail {
     max-width: none;

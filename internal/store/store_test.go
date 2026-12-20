@@ -196,5 +196,30 @@ func TestSettingsAndAudit(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, "audit.jsonl")); err != nil || fi.Size() == 0 {
 		t.Fatal("审计文件不存在")
 	}
-	_ = time.Now()
+}
+
+func TestAuditPage(t *testing.T) {
+	s := newStore(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		if err := s.AppendAudit(AuditEntry{
+			At:     base.Add(time.Duration(i) * time.Second),
+			Action: string(rune('a' + i)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	page1, more := s.AuditPage(time.Time{}, 2)
+	if !more || len(page1) != 2 || page1[0].Action != "e" || page1[1].Action != "d" {
+		t.Fatalf("第一页不符: more=%v entries=%+v", more, page1)
+	}
+	page2, more := s.AuditPage(page1[1].At, 2)
+	if !more || len(page2) != 2 || page2[0].Action != "c" || page2[1].Action != "b" {
+		t.Fatalf("第二页不符: more=%v entries=%+v", more, page2)
+	}
+	page3, more := s.AuditPage(page2[1].At, 2)
+	if more || len(page3) != 1 || page3[0].Action != "a" {
+		t.Fatalf("最后一页不符: more=%v entries=%+v", more, page3)
+	}
 }
