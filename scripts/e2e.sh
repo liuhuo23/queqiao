@@ -26,9 +26,39 @@ cleanup() {
   for pid in $PIDS; do
     kill "$pid" 2>/dev/null || true
   done
+  # 某些 shell/包装器返回的 $! 不是真实进程号；按工作目录/端口兜底清理本次测试进程。
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -f "$WORK/queqiaod" 2>/dev/null || true
+    pkill -f "$WORK/queqiao" 2>/dev/null || true
+    pkill -f "http.server ${LOCAL_PORT:-__none__}" 2>/dev/null || true
+    pkill -f "$WORK/echo.py" 2>/dev/null || true
+    pkill -f "$WORK/tls_echo.py" 2>/dev/null || true
+  fi
   wait 2>/dev/null || true
 }
 trap cleanup EXIT
+
+require_free_port() {
+  python3 - "$1" <<'PY'
+import socket, sys
+port = int(sys.argv[1])
+s = socket.socket()
+try:
+    s.bind(("127.0.0.1", port))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+}
+
+for port in "${CONTROL##*:}" "${WEB##*:}" "${LOCAL_HTTP##*:}" "${ECHO_HTTP##*:}" \
+            "${HTTP_ADDR##*:}" "${TLS_HTTP##*:}" "$REMOTE_PORT"; do
+  if ! require_free_port "$port"; then
+    echo "FAIL: 端口 $port 已被占用；请先停掉旧的 e2e 进程。"
+    exit 1
+  fi
+done
 
 fail() { echo "FAIL: $*"; echo "--- queqiaod.log ---"; tail -50 "$WORK/queqiaod.log" 2>/dev/null; echo "--- agent.log ---"; tail -50 "$WORK/agent.log" 2>/dev/null; exit 1; }
 
